@@ -3,13 +3,22 @@ from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from centinel.config import get_settings
-from centinel.db.models import Expense, ExpenseSource, PaymentMethod
+from centinel.db.models import (
+    EmailStatus,
+    Expense,
+    ExpenseSource,
+    PaymentMethod,
+    TrackedEmail,
+    TrackedSender,
+)
 from centinel.errors import UserError
 from centinel.expenses.schemas import (
     CreateCategoryInput,
+    DeleteExpenseInput,
     ExpenseOrder,
     FindMerchantInput,
     GetSpendingInput,
@@ -22,6 +31,7 @@ from centinel.expenses.schemas import (
 )
 from centinel.expenses.service import (
     create_category,
+    delete_expense,
     find_merchant,
     get_spending,
     list_categories,
@@ -125,6 +135,63 @@ def test_save_expense_rejects_duplicate_email(session: Session):
 
     with pytest.raises(UserError, match="already registered"):
         _save(session, amount=Decimal(10), source_email_id="gmail-123")
+
+
+def test_save_expense_refuses_email_of_an_expense_already_saved(session: Session):
+    _save(
+        session,
+        amount=Decimal("273.70"),
+        merchant="Pharmacy",
+        spent_at=NOV_1,
+        source_email_id="g-order",
+    )
+
+    # The "ready for pickup" email of the same order, two days later.
+    with pytest.raises(
+        UserError,
+        match=r"possible duplicate of #\d+ \(PEN 273.70 at Pharmacy on 2026-11-01\)",
+    ):
+        _save(
+            session,
+            amount=Decimal("273.70"),
+            spent_at=NOV_1 + timedelta(days=2),
+            source_email_id="g-pickup",
+        )
+    assert len(list_expenses(session, ListExpensesInput())) == 1
+
+
+def test_save_expense_saves_a_flagged_email_when_told_it_is_not_a_duplicate(
+    session: Session,
+):
+    _save(session, amount=Decimal(10), spent_at=NOV_1, source_email_id="g-1")
+
+    _save(
+        session,
+        amount=Decimal(10),
+        spent_at=NOV_1,
+        source_email_id="g-2",
+        not_duplicate=True,
+    )
+
+    assert len(list_expenses(session, ListExpensesInput())) == 2
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"amount": Decimal("10.01"), "spent_at": NOV_1, "source_email_id": "g-2"},
+        {"currency": "USD", "spent_at": NOV_1, "source_email_id": "g-2"},
+        {"spent_at": NOV_1 + timedelta(days=4), "source_email_id": "g-2"},
+        {"spent_at": NOV_1},
+    ],
+    ids=["other-amount", "other-currency", "days-apart", "told-in-chat"],
+)
+def test_save_expense_does_not_flag_different_expenses(session: Session, fields: dict):
+    _save(session, amount=Decimal(10), spent_at=NOV_1, source_email_id="g-1")
+
+    _save(session, **{"amount": Decimal(10), **fields})
+
+    assert len(list_expenses(session, ListExpensesInput())) == 2
 
 
 def test_save_expense_sets_source_from_email_id(session: Session):
@@ -533,6 +600,44 @@ def test_update_expense_moves_it_to_another_merchant(session: Session):
 def test_update_expense_rejects_unknown_id(session: Session):
     with pytest.raises(UserError, match="no expense with id 999"):
         update_expense(session, UpdateExpenseInput(id=999, category="food"))
+
+
+def test_delete_expense_removes_it_and_returns_it(session: Session):
+    saved = save_expense(
+        session, SaveExpenseInput(currency="PEN", amount=Decimal(5), merchant="A")
+    )
+
+    deleted = delete_expense(session, DeleteExpenseInput(id=saved.id))
+
+    assert deleted == saved
+    assert session.get(Expense, saved.id) is None
+
+
+def test_delete_expense_ignores_its_email(session: Session):
+    session.add(
+        TrackedEmail(
+            gmail_id="g-1",
+            sender=TrackedSender(email="shop@example.com"),
+            received_at=NOV_1,
+        )
+    )
+    session.commit()
+    saved = save_expense(
+        session,
+        SaveExpenseInput(currency="PEN", amount=Decimal(5), source_email_id="g-1"),
+    )
+
+    delete_expense(session, DeleteExpenseInput(id=saved.id))
+
+    email = session.scalars(
+        select(TrackedEmail).where(TrackedEmail.gmail_id == "g-1")
+    ).one()
+    assert email.status == EmailStatus.IGNORED
+
+
+def test_delete_expense_rejects_unknown_id(session: Session):
+    with pytest.raises(UserError, match="no expense with id 999"):
+        delete_expense(session, DeleteExpenseInput(id=999))
 
 
 def test_update_expense_rejects_unknown_category(session: Session):

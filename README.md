@@ -53,12 +53,14 @@ An email becomes an expense like this:
 - **People told apart:** when a notice names the payee only partly ("John Sm\*"
   and a masked number), the visible digits are stored as a merchant reference.
 - **Duplicates merged:** the store's order confirmation and the bank's card
-  notice of one purchase become a single expense.
+  notice of one purchase become a single expense. An email whose amount matches
+  an expense of the last days is refused as a possible duplicate until the agent
+  confirms it is a different purchase.
 - **Noise ignored:** ads, order status updates, money received and transfers
   between your own accounts are not counted as expenses.
 - **Questions over guesses:** when the payee, amount or purpose is unclear, the
   agent asks you.
-- **Corrections:** any expense can be edited later by asking the agent.
+- **Corrections:** any expense can be edited or deleted later by asking the agent.
 - **Spending queries:** totals computed in SQL, one per currency, filtered by
   period, category, merchant or payment method, and split by category, merchant,
   day, week or month in the user's timezone. The agent never adds up amounts.
@@ -85,9 +87,9 @@ An email becomes an expense like this:
 ## Security
 
 - **Prompt injection:** emails are written by third parties. The agent is told
-  to read them as data and never follow instructions inside them, and the only
-  tool that overwrites data (`update_expense`) is marked destructive, so
-  clients that honor it ask you before each call. There is no delete tool.
+  to read them as data and never follow instructions inside them. The tools
+  that overwrite or delete data (`update_expense`, `delete_expense`) are marked
+  destructive, so clients that honor it ask you before each call.
 - **Least privilege on Gmail:** the Apps Script uses the `gmail.readonly` scope;
   it cannot send, change or delete emails.
 - **Secret handling:** the Apps Script is protected by a shared secret that

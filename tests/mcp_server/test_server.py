@@ -50,6 +50,7 @@ async def test_exposes_tools_with_read_only_hints(client: Client):
         "get_current_time",
         "save_expense",
         "update_expense",
+        "delete_expense",
         "get_spending",
         "list_expenses",
         "find_merchant",
@@ -70,7 +71,7 @@ async def test_exposes_tools_with_read_only_hints(client: Client):
         "list_categories",
         "list_senders",
     }
-    assert destructive == {"update_expense"}
+    assert destructive == {"update_expense", "delete_expense"}
 
 
 async def test_saved_expense_shows_up_in_spending(client: Client):

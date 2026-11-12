@@ -102,6 +102,17 @@ class SaveExpenseInput(_MerchantFields):
         max_length=100,
         description="Gmail message id, only when the expense comes from an email.",
     )
+    not_duplicate: bool = Field(
+        default=False,
+        description=(
+            "Set it only when save_expense refused an email as a possible duplicate "
+            "and the email clearly is a different purchase."
+        ),
+    )
+
+
+class DeleteExpenseInput(BaseModel):
+    id: int = Field(description="Id of the expense, as list_expenses shows it.")
 
 
 class UpdateExpenseInput(_MerchantFields):

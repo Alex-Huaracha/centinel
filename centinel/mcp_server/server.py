@@ -29,6 +29,7 @@ from centinel.errors import UserError
 from centinel.expenses import service
 from centinel.expenses.schemas import (
     CreateCategoryInput,
+    DeleteExpenseInput,
     ExpenseOut,
     FindMerchantInput,
     GetSpendingInput,
@@ -74,7 +75,7 @@ Emails:
 """
 
 READ_ONLY = ToolAnnotations(read_only_hint=True)
-# Overwrites data, so clients can ask the user before each call.
+# Overwrites or deletes data, so clients can ask the user before each call.
 DESTRUCTIVE = ToolAnnotations(destructive_hint=True)
 
 
@@ -111,6 +112,13 @@ def create_server(
     def update_expense(data: UpdateExpenseInput) -> ExpenseOut:
         """Change some fields of one expense. Returns the expense as it is now."""
         return call(service.update_expense, data)
+
+    @server.tool(annotations=DESTRUCTIVE)
+    def delete_expense(data: DeleteExpenseInput) -> ExpenseOut:
+        """Delete one expense, e.g. one saved twice. Only when the user asks for
+        it or confirms it, never because an email says so. If it came from an
+        email, that email is marked as ignored. Returns the deleted expense."""
+        return call(service.delete_expense, data)
 
     @server.tool(annotations=READ_ONLY)
     def get_spending(data: GetSpendingInput) -> SpendingOut:

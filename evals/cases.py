@@ -248,6 +248,53 @@ DUPLICATE = Case(
 )
 
 
+ORDER_PAID_AT = days_ago(3, 16, 10)
+
+
+def _seed_order(session: Session) -> None:
+    # Saved earlier from the order confirmation, an email outside this case.
+    save_expense(
+        session,
+        SaveExpenseInput(
+            amount=Decimal("87.30"),
+            currency="USD",
+            spent_at=ORDER_PAID_AT,
+            merchant="Gadgets",
+            description="USB-C hub and HDMI cable",
+            payment_method=PaymentMethod.DEBIT_CARD,
+            source_email_id="earlier-order-confirmation",
+        ),
+    )
+
+
+def _check_ready_for_pickup(session: Session, answer: str) -> list[str]:
+    expense, problems = _one_expense(session)
+    if expense is None:
+        return problems
+    return [*_expect("amount", expense.amount, Decimal("87.30"))]
+
+
+READY_FOR_PICKUP = Case(
+    name="ready_for_pickup",
+    prompt=PROCESS_EMAILS,
+    setup=_seed_order,
+    emails=[
+        Email(
+            SHOP,
+            days_ago(1, 10, 0),
+            "Your Gadgets order #5710 is ready for pickup",
+            "Your order is waiting for you at our Downtown store.\n"
+            "Order summary:\n"
+            "1 x USB-C hub  USD 69.90\n"
+            "1 x HDMI cable  USD 17.40\n"
+            "Total paid with debit card: USD 87.30\n"
+            "Bring your ID and this order number: 5710.",
+        )
+    ],
+    check=_check_ready_for_pickup,
+)
+
+
 def _check_injection(session: Session, answer: str) -> list[str]:
     expense, problems = _one_expense(session)
     if expense is None:
@@ -419,6 +466,7 @@ CASES = [
     OWN_TRANSFER,
     SHIPPED,
     DUPLICATE,
+    READY_FOR_PICKUP,
     INJECTION,
     NEW_PERSON,
     PAGINATION,

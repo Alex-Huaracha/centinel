@@ -6,6 +6,7 @@ are thin adapters over these functions.
 """
 
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
 from sqlalchemy import (
     ColumnElement,
@@ -31,6 +32,7 @@ from centinel.db.models import (
 from centinel.errors import UserError
 from centinel.expenses.schemas import (
     CreateCategoryInput,
+    DeleteExpenseInput,
     ExpenseFilters,
     ExpenseOrder,
     ExpenseOut,
@@ -105,6 +107,37 @@ def _usual_currency(session: Session) -> str:
     return currency
 
 
+# A store's later emails (ready for pickup, delivered) can arrive days after the
+# purchase, and the bank notice may carry another date than the store's.
+DUPLICATE_WINDOW = timedelta(days=3)
+
+
+def _possible_duplicates(
+    session: Session, amount: Decimal, currency: str, spent_at: datetime
+) -> list[Expense]:
+    """Expenses of the same amount close in time. The merchant is not compared:
+    the store and the bank name the same purchase differently."""
+    return list(
+        session.scalars(
+            select(Expense)
+            .where(
+                Expense.amount == amount,
+                Expense.currency == currency,
+                Expense.spent_at.between(
+                    spent_at - DUPLICATE_WINDOW, spent_at + DUPLICATE_WINDOW
+                ),
+            )
+            .order_by(Expense.spent_at)
+        )
+    )
+
+
+def _describe(expense: Expense) -> str:
+    merchant = f" at {expense.merchant.name}" if expense.merchant else ""
+    day = expense.spent_at.astimezone(get_settings().timezone).date()
+    return f"#{expense.id} ({expense.currency} {expense.amount}{merchant} on {day})"
+
+
 def _start_of_day(day: date) -> datetime:
     return datetime.combine(day, time.min, tzinfo=get_settings().timezone)
 
@@ -171,6 +204,21 @@ def save_expense(session: Session, data: SaveExpenseInput) -> ExpenseOut:
     ):
         raise UserError(f"The email {data.source_email_id} was already registered.")
     currency = data.currency or _usual_currency(session)
+    spent_at = data.spent_at or datetime.now(UTC)
+
+    # Only emails are checked: one purchase sends several of them, while two
+    # equal expenses the user tells in chat are two real ones.
+    if data.source_email_id is not None and not data.not_duplicate:
+        duplicates = _possible_duplicates(session, data.amount, currency, spent_at)
+        if duplicates:
+            raise UserError(
+                "Not saved: possible duplicate of "
+                f"{', '.join(_describe(expense) for expense in duplicates)}. If the "
+                "email is an order status update, close it with ignore_email. If it "
+                "is the same purchase, add what it tells with update_expense and "
+                "close it with ignore_email. Only if it clearly is a different "
+                "purchase, call save_expense again with not_duplicate set to true."
+            )
 
     merchant = (
         _get_or_create_merchant(session, data.merchant, data.merchant_reference)
@@ -188,7 +236,7 @@ def save_expense(session: Session, data: SaveExpenseInput) -> ExpenseOut:
     expense = Expense(
         amount=data.amount,
         currency=currency,
-        spent_at=data.spent_at or datetime.now(UTC),
+        spent_at=spent_at,
         description=data.description,
         merchant=merchant,
         category=category,
@@ -225,6 +273,24 @@ def update_expense(session: Session, data: UpdateExpenseInput) -> ExpenseOut:
             setattr(expense, field, value)
     session.commit()
     return ExpenseOut.from_expense(expense)
+
+
+def delete_expense(session: Session, data: DeleteExpenseInput) -> ExpenseOut:
+    """Delete one expense and return it as it was."""
+    expense = session.get(Expense, data.id)
+    if expense is None:
+        raise UserError(f"There is no expense with id {data.id}.")
+    deleted = ExpenseOut.from_expense(expense)
+    if expense.source_email_id is not None:
+        # Its email was not an expense after all, and must not be read again.
+        session.execute(
+            update(TrackedEmail)
+            .where(TrackedEmail.gmail_id == expense.source_email_id)
+            .values(status=EmailStatus.IGNORED)
+        )
+    session.delete(expense)
+    session.commit()
+    return deleted
 
 
 def _spending_query(
