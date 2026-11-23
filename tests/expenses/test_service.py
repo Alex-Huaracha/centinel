@@ -10,26 +10,32 @@ from centinel.config import get_settings
 from centinel.db.models import (
     EmailStatus,
     Expense,
+    ExpenseItem,
     ExpenseSource,
     PaymentMethod,
+    SenderKind,
     TrackedEmail,
     TrackedSender,
 )
 from centinel.errors import UserError
 from centinel.expenses.schemas import (
+    AttachReceiptInput,
     CreateCategoryInput,
     DeleteExpenseInput,
     ExpenseOrder,
     FindMerchantInput,
     GetSpendingInput,
+    ItemInput,
     ListExpensesInput,
     MissingField,
     SaveExpenseInput,
+    SearchItemsInput,
     SetMerchantCategoryInput,
     SpendingGroup,
     UpdateExpenseInput,
 )
 from centinel.expenses.service import (
+    attach_receipt,
     create_category,
     delete_expense,
     find_merchant,
@@ -37,6 +43,7 @@ from centinel.expenses.service import (
     list_categories,
     list_expenses,
     save_expense,
+    search_items,
     set_merchant_category,
     update_expense,
 )
@@ -50,8 +57,20 @@ NOV_1 = datetime(2026, 11, 1, tzinfo=TZ)
 OCTOBER = {"start_date": date(2026, 10, 1), "end_date": date(2026, 10, 31)}
 
 
-def _save(session: Session, **fields) -> None:
-    save_expense(session, SaveExpenseInput(**{"currency": "PEN", **fields}))
+def _save(session: Session, **fields) -> int:
+    return save_expense(session, SaveExpenseInput(**{"currency": "PEN", **fields})).id
+
+
+def _email(session: Session, gmail_id: str, kind: SenderKind | None) -> TrackedEmail:
+    """A pending email from a sender of this kind."""
+    email = TrackedEmail(
+        gmail_id=gmail_id,
+        sender=TrackedSender(email=f"{gmail_id}@example.com", kind=kind),
+        received_at=NOV_1,
+    )
+    session.add(email)
+    session.commit()
+    return email
 
 
 # --- save_expense ---
@@ -137,61 +156,27 @@ def test_save_expense_rejects_duplicate_email(session: Session):
         _save(session, amount=Decimal(10), source_email_id="gmail-123")
 
 
-def test_save_expense_refuses_email_of_an_expense_already_saved(session: Session):
-    _save(
-        session,
-        amount=Decimal("273.70"),
-        merchant="Pharmacy",
-        spent_at=NOV_1,
-        source_email_id="g-order",
-    )
+def test_save_expense_from_a_payment_notice_closes_it(session: Session):
+    email = _email(session, "g-1", SenderKind.PAYMENT)
 
-    # The "ready for pickup" email of the same order, two days later.
-    with pytest.raises(
-        UserError,
-        match=r"possible duplicate of #\d+ \(PEN 273.70 at Pharmacy on 2026-11-01\)",
-    ):
-        _save(
-            session,
-            amount=Decimal("273.70"),
-            spent_at=NOV_1 + timedelta(days=2),
-            source_email_id="g-pickup",
-        )
-    assert len(list_expenses(session, ListExpensesInput())) == 1
+    _save(session, amount=Decimal(10), source_email_id="g-1")
+
+    assert email.status == EmailStatus.PROCESSED
 
 
-def test_save_expense_saves_a_flagged_email_when_told_it_is_not_a_duplicate(
-    session: Session,
-):
-    _save(session, amount=Decimal(10), spent_at=NOV_1, source_email_id="g-1")
+def test_save_expense_refuses_a_store_receipt(session: Session):
+    _email(session, "g-1", SenderKind.STORE)
 
-    _save(
-        session,
-        amount=Decimal(10),
-        spent_at=NOV_1,
-        source_email_id="g-2",
-        not_duplicate=True,
-    )
-
-    assert len(list_expenses(session, ListExpensesInput())) == 2
+    with pytest.raises(UserError, match="store receipt.*attach_receipt"):
+        _save(session, amount=Decimal(10), source_email_id="g-1")
+    assert list_expenses(session, ListExpensesInput()) == []
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"amount": Decimal("10.01"), "spent_at": NOV_1, "source_email_id": "g-2"},
-        {"currency": "USD", "spent_at": NOV_1, "source_email_id": "g-2"},
-        {"spent_at": NOV_1 + timedelta(days=4), "source_email_id": "g-2"},
-        {"spent_at": NOV_1},
-    ],
-    ids=["other-amount", "other-currency", "days-apart", "told-in-chat"],
-)
-def test_save_expense_does_not_flag_different_expenses(session: Session, fields: dict):
-    _save(session, amount=Decimal(10), spent_at=NOV_1, source_email_id="g-1")
+def test_save_expense_asks_for_the_kind_of_a_sender_without_one(session: Session):
+    _email(session, "g-1", None)
 
-    _save(session, **{"amount": Decimal(10), **fields})
-
-    assert len(list_expenses(session, ListExpensesInput())) == 2
+    with pytest.raises(UserError, match="g-1@example.com has no kind.*set_sender_kind"):
+        _save(session, amount=Decimal(10), source_email_id="g-1")
 
 
 def test_save_expense_sets_source_from_email_id(session: Session):
@@ -613,26 +598,29 @@ def test_delete_expense_removes_it_and_returns_it(session: Session):
     assert session.get(Expense, saved.id) is None
 
 
-def test_delete_expense_ignores_its_email(session: Session):
-    session.add(
-        TrackedEmail(
-            gmail_id="g-1",
-            sender=TrackedSender(email="shop@example.com"),
-            received_at=NOV_1,
-        )
-    )
-    session.commit()
-    saved = save_expense(
-        session,
-        SaveExpenseInput(currency="PEN", amount=Decimal(5), source_email_id="g-1"),
-    )
+def test_delete_expense_ignores_its_payment_notice(session: Session):
+    email = _email(session, "g-1", SenderKind.PAYMENT)
+    expense_id = _save(session, amount=Decimal(5), source_email_id="g-1")
 
-    delete_expense(session, DeleteExpenseInput(id=saved.id))
+    delete_expense(session, DeleteExpenseInput(id=expense_id))
 
-    email = session.scalars(
-        select(TrackedEmail).where(TrackedEmail.gmail_id == "g-1")
-    ).one()
     assert email.status == EmailStatus.IGNORED
+
+
+def test_delete_expense_reopens_its_receipts(session: Session):
+    receipt = _email(session, "r-1", SenderKind.STORE)
+    expense_id = _save(session, amount=Decimal(5))
+    attach_receipt(
+        session,
+        AttachReceiptInput(
+            expense_id=expense_id, gmail_id="r-1", items=[ItemInput(description="Pen")]
+        ),
+    )
+
+    delete_expense(session, DeleteExpenseInput(id=expense_id))
+
+    assert (receipt.status, receipt.expense_id) == (EmailStatus.PENDING, None)
+    assert session.scalars(select(ExpenseItem)).all() == []
 
 
 def test_delete_expense_rejects_unknown_id(session: Session):
@@ -645,3 +633,154 @@ def test_update_expense_rejects_unknown_category(session: Session):
 
     with pytest.raises(UserError, match="Unknown category"):
         update_expense(session, UpdateExpenseInput(id=saved.id, category="pets"))
+
+
+# --- attach_receipt ---
+
+
+def _attach(session: Session, **fields):
+    return attach_receipt(session, AttachReceiptInput(**fields))
+
+
+def test_attach_receipt_completes_the_expense_and_closes_the_email(session: Session):
+    set_merchant_category(
+        session, SetMerchantCategoryInput(merchant="Pharmacy", category="shopping")
+    )
+    receipt = _email(session, "r-1", SenderKind.STORE)
+    expense_id = _save(session, amount=Decimal("273.70"), merchant="IKF*ONLINE")
+
+    result = _attach(
+        session,
+        expense_id=expense_id,
+        gmail_id="r-1",
+        merchant="Pharmacy",
+        description="Collagen and sunscreen",
+        items=[
+            ItemInput(description="Collagen 300 g", amount=Decimal("189.90")),
+            ItemInput(description="Sunscreen SPF 50"),
+        ],
+    )
+
+    assert (result.merchant, result.category, result.description) == (
+        "Pharmacy",
+        "shopping",
+        "Collagen and sunscreen",
+    )
+    assert [(item.description, item.amount) for item in result.items] == [
+        ("Collagen 300 g", Decimal("189.90")),
+        ("Sunscreen SPF 50", None),
+    ]
+    assert (receipt.status, receipt.expense_id) == (EmailStatus.PROCESSED, expense_id)
+    # The payment's amount is never changed by a receipt.
+    assert result.amount == Decimal("273.70")
+
+
+def test_attach_receipt_replaces_the_items(session: Session):
+    _email(session, "r-1", SenderKind.STORE)
+    _email(session, "r-2", SenderKind.STORE)
+    expense_id = _save(session, amount=Decimal(10))
+    _attach(
+        session, expense_id=expense_id, gmail_id="r-1", items=[{"description": "A"}]
+    )
+
+    result = _attach(
+        session, expense_id=expense_id, gmail_id="r-2", items=[{"description": "B"}]
+    )
+
+    assert [item.description for item in result.items] == ["B"]
+
+
+def test_attach_receipt_refuses_a_payment_notice(session: Session):
+    _email(session, "g-1", SenderKind.PAYMENT)
+    expense_id = _save(session, amount=Decimal(10))
+
+    with pytest.raises(UserError, match="payment notice.*save_expense"):
+        _attach(session, expense_id=expense_id, gmail_id="g-1")
+
+
+def test_attach_receipt_asks_for_the_kind_of_a_sender_without_one(session: Session):
+    _email(session, "r-1", None)
+    expense_id = _save(session, amount=Decimal(10))
+
+    with pytest.raises(UserError, match="set_sender_kind"):
+        _attach(session, expense_id=expense_id, gmail_id="r-1")
+
+
+def test_attach_receipt_rejects_unknown_expense_or_closed_email(session: Session):
+    _email(session, "r-1", SenderKind.STORE)
+    expense_id = _save(session, amount=Decimal(10))
+    _attach(session, expense_id=expense_id, gmail_id="r-1")
+
+    with pytest.raises(UserError, match="no expense with id 999"):
+        _attach(session, expense_id=999, gmail_id="r-1")
+    for gmail_id in ("r-1", "r-404"):
+        with pytest.raises(UserError, match="no pending email"):
+            _attach(session, expense_id=expense_id, gmail_id=gmail_id)
+
+
+def test_list_expenses_filters_by_amount(session: Session):
+    _save(session, amount=Decimal("87.30"), spent_at=OCT_1)
+    _save(session, amount=Decimal("87.31"), spent_at=OCT_1)
+
+    result = list_expenses(session, ListExpensesInput(amount=Decimal("87.30")))
+
+    assert [expense.amount for expense in result] == [Decimal("87.30")]
+
+
+# --- search_items ---
+
+
+def _with_items(session: Session, currency: str, spent_at: datetime, *items) -> None:
+    gmail_id = f"r-{currency}-{spent_at:%m%d}"
+    _email(session, gmail_id, SenderKind.STORE)
+    expense_id = _save(
+        session,
+        currency=currency,
+        amount=Decimal(100),
+        merchant="Pharmacy",
+        spent_at=spent_at,
+    )
+    _attach(
+        session,
+        expense_id=expense_id,
+        gmail_id=gmail_id,
+        items=[
+            ItemInput(description=description, amount=amount)
+            for description, amount in items
+        ],
+    )
+
+
+def test_search_items_lists_matches_and_totals_per_currency(session: Session):
+    _with_items(
+        session,
+        "PEN",
+        OCT_1,
+        ("Collagen 300 g", Decimal("189.90")),
+        ("Sunscreen", Decimal(50)),
+    )
+    _with_items(session, "PEN", OCT_15, ("collagen sachets", Decimal("10.10")))
+    _with_items(session, "USD", OCT_15, ("Collagen", None))
+    _with_items(session, "PEN", NOV_1, ("Collagen", Decimal(1)))
+
+    result = search_items(session, SearchItemsInput(query="COLLAGEN", **OCTOBER))
+
+    assert [(item.description, item.currency) for item in result.items] == [
+        ("collagen sachets", "PEN"),
+        ("Collagen", "USD"),
+        ("Collagen 300 g", "PEN"),
+    ]
+    assert result.items[0].merchant == "Pharmacy"
+    # The USD item has no price, so it adds no total.
+    assert [(t.currency, t.total, t.count) for t in result.totals] == [
+        ("PEN", Decimal("200.00"), 2)
+    ]
+
+
+def test_search_items_totals_count_beyond_the_limit(session: Session):
+    _with_items(session, "PEN", OCT_1, ("Pen", Decimal(1)), ("Pen", Decimal(2)))
+
+    result = search_items(session, SearchItemsInput(query="pen", limit=1))
+
+    assert len(result.items) == 1
+    assert result.totals[0].total == Decimal(3)

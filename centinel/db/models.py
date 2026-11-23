@@ -43,6 +43,13 @@ class ExpenseSource(StrEnum):
     MANUAL = "manual"
 
 
+class SenderKind(StrEnum):
+    # Notices of money leaving the user's accounts: banks, cards, digital wallets.
+    PAYMENT = "payment"
+    # Order receipts: they tell what was bought, never that money left.
+    STORE = "store"
+
+
 class EmailStatus(StrEnum):
     PENDING = "pending"
     PROCESSED = "processed"
@@ -117,6 +124,24 @@ class Expense(Base):
 
     category: Mapped[Category | None] = relationship()
     merchant: Mapped[Merchant | None] = relationship()
+    items: Mapped[list[ExpenseItem]] = relationship(
+        order_by="ExpenseItem.id", cascade="all, delete-orphan"
+    )
+
+
+class ExpenseItem(Base):
+    """One line of a store receipt: what was bought within an expense."""
+
+    __tablename__ = "expense_items"
+    __table_args__ = (CheckConstraint("amount > 0", name="amount_positive"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    expense_id: Mapped[int] = mapped_column(
+        ForeignKey("expenses.id", ondelete="CASCADE"), index=True
+    )
+    description: Mapped[str] = mapped_column(String(300))
+    # In the expense's currency. Null when the receipt gives no price per line.
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
 
 
 class TrackedSender(Base):
@@ -127,6 +152,8 @@ class TrackedSender(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     # 320 is the longest valid email address.
     email: Mapped[str] = mapped_column(String(320), unique=True)
+    # Null for senders added before kinds existed: the agent asks the user.
+    kind: Mapped[SenderKind | None] = mapped_column(_str_enum(SenderKind, "kind"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -147,5 +174,10 @@ class TrackedEmail(Base):
         _str_enum(EmailStatus, "status"), default=EmailStatus.PENDING
     )
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # The expense a store receipt completes. Payment notices are linked the
+    # other way, by Expense.source_email_id.
+    expense_id: Mapped[int | None] = mapped_column(
+        ForeignKey("expenses.id", ondelete="SET NULL")
+    )
 
     sender: Mapped[TrackedSender] = relationship()

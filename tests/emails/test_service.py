@@ -6,12 +6,15 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from centinel.db.models import EmailStatus, TrackedEmail
+from centinel.db.models import EmailStatus, SenderKind, TrackedEmail
 from centinel.emails.gmail import FoundEmail, GmailError
 from centinel.emails.schemas import (
+    AddSenderInput,
     IgnoreEmailInput,
     ListPendingEmailsInput,
     SenderInput,
+    SenderOut,
+    SetSenderKindInput,
 )
 from centinel.emails.service import (
     add_sender,
@@ -19,6 +22,7 @@ from centinel.emails.service import (
     list_pending_emails,
     list_senders,
     remove_sender,
+    set_sender_kind,
     sync_emails,
 )
 from centinel.errors import UserError
@@ -54,8 +58,17 @@ class FakeGmail:
         return self.raws.get(gmail_id)
 
 
+def _sender(email: str, kind: SenderKind = SenderKind.PAYMENT) -> AddSenderInput:
+    return AddSenderInput(email=email, kind=kind)
+
+
 def _add(session: Session, email: str, gmail: FakeGmail | None = None) -> str:
-    return add_sender(session, SenderInput(email=email), gmail).email
+    kind = SenderKind.STORE if email == SHOP else SenderKind.PAYMENT
+    return add_sender(session, _sender(email, kind), gmail).email
+
+
+def _addresses(session: Session) -> list[str]:
+    return [sender.email for sender in list_senders(session)]
 
 
 def _tracked(session: Session) -> list[tuple[str, str, EmailStatus]]:
@@ -70,7 +83,7 @@ def _tracked(session: Session) -> list[tuple[str, str, EmailStatus]]:
 
 def test_add_sender_stores_it_in_lowercase(session: Session):
     assert _add(session, "  Notificaciones@Yape.example ") == YAPE
-    assert list_senders(session) == [YAPE]
+    assert _addresses(session) == [YAPE]
 
 
 def test_add_sender_rejects_tracked_address(session: Session):
@@ -89,7 +102,7 @@ def test_sender_input_rejects_invalid_address(email: str):
 def test_add_sender_records_its_recent_emails(session: Session):
     gmail = FakeGmail([_found("g-1"), _found("g-2")])
 
-    result = add_sender(session, SenderInput(email=YAPE), gmail)
+    result = add_sender(session, _sender(YAPE), gmail)
 
     assert result.emails_found == 2
     assert _tracked(session) == [
@@ -101,27 +114,53 @@ def test_add_sender_records_its_recent_emails(session: Session):
 def test_add_sender_finding_nothing_hints_at_a_typo(session: Session):
     gmail = FakeGmail([_found("g-1")])
 
-    result = add_sender(session, SenderInput(email="notificaciones@yap.example"), gmail)
+    result = add_sender(session, _sender("notificaciones@yap.example"), gmail)
 
     assert result.emails_found == 0
 
 
 def test_add_sender_without_gmail_reports_no_count(session: Session):
-    assert add_sender(session, SenderInput(email=YAPE)).emails_found is None
+    assert add_sender(session, _sender(YAPE)).emails_found is None
 
 
 def test_add_sender_keeps_sender_when_gmail_fails(session: Session):
     with pytest.raises(UserError, match="was added, but"):
         _add(session, YAPE, FakeGmail(fail=True))
 
-    assert list_senders(session) == [YAPE]
+    assert _addresses(session) == [YAPE]
 
 
-def test_list_senders_alphabetically(session: Session):
+def test_list_senders_alphabetically_with_their_kind(session: Session):
     _add(session, SHOP)
     _add(session, YAPE)
 
-    assert list_senders(session) == [YAPE, SHOP]
+    assert list_senders(session) == [
+        SenderOut(email=YAPE, kind=SenderKind.PAYMENT),
+        SenderOut(email=SHOP, kind=SenderKind.STORE),
+    ]
+
+
+def test_add_sender_requires_a_kind():
+    with pytest.raises(ValidationError):
+        AddSenderInput.model_validate({"email": YAPE})
+
+
+def test_set_sender_kind_changes_it(session: Session):
+    _add(session, SHOP)
+
+    result = set_sender_kind(
+        session, SetSenderKindInput(email=SHOP.upper(), kind=SenderKind.PAYMENT)
+    )
+
+    assert result == SenderOut(email=SHOP, kind=SenderKind.PAYMENT)
+    assert list_senders(session)[0].kind == SenderKind.PAYMENT
+
+
+def test_set_sender_kind_lists_tracked_ones_when_unknown(session: Session):
+    _add(session, YAPE)
+
+    with pytest.raises(UserError, match=f"Tracked senders: {YAPE}"):
+        set_sender_kind(session, SetSenderKindInput(email=SHOP, kind=SenderKind.STORE))
 
 
 def test_remove_sender_forgets_its_emails(session: Session):
@@ -130,7 +169,7 @@ def test_remove_sender_forgets_its_emails(session: Session):
 
     assert remove_sender(session, SenderInput(email=YAPE)) == YAPE
 
-    assert list_senders(session) == [SHOP]
+    assert _addresses(session) == [SHOP]
     assert _tracked(session) == []
 
 
@@ -213,6 +252,7 @@ def test_list_pending_emails_oldest_first_with_text(session: Session):
     assert [email.gmail_id for email in result.emails] == ["g-1", "g-2"]
     assert result.emails[0].subject == "Yapeo"
     assert result.emails[0].text == "S/ 20.00"
+    assert result.emails[0].sender_kind == SenderKind.PAYMENT
     assert result.remaining == 1
 
 

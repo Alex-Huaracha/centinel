@@ -12,7 +12,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from centinel.config import get_settings
-from centinel.db.models import Expense, Merchant, PaymentMethod
+from centinel.db.models import Expense, ExpenseItem, Merchant, PaymentMethod
 
 Currency = Annotated[
     str, Field(pattern=r"^[A-Z]{3}$", description="ISO 4217 code, e.g. PEN or USD")
@@ -100,13 +100,8 @@ class SaveExpenseInput(_MerchantFields):
     source_email_id: str | None = Field(
         default=None,
         max_length=100,
-        description="Gmail message id, only when the expense comes from an email.",
-    )
-    not_duplicate: bool = Field(
-        default=False,
         description=(
-            "Set it only when save_expense refused an email as a possible duplicate "
-            "and the email clearly is a different purchase."
+            "Gmail message id, only when the expense comes from a payment notice."
         ),
     )
 
@@ -134,6 +129,43 @@ class UpdateExpenseInput(_MerchantFields):
     category: str | None = None
     payment_method: PaymentMethod | None = Field(
         default=None, description=f"One of: {', '.join(PaymentMethod)}."
+    )
+
+
+class ItemInput(BaseModel):
+    description: str = Field(
+        min_length=1,
+        max_length=300,
+        description="The product as the receipt names it, with its quantity if > 1.",
+    )
+    amount: Decimal | None = Field(
+        default=None,
+        gt=Decimal(0),
+        max_digits=12,
+        decimal_places=2,
+        description="What this line cost, in the expense's currency. Omit it if "
+        "the receipt gives no price per line.",
+    )
+
+
+class AttachReceiptInput(BaseModel):
+    expense_id: int = Field(
+        description="The expense of the payment this receipt is for."
+    )
+    gmail_id: str = Field(min_length=1, max_length=100)
+    merchant: str | None = Field(
+        default=None,
+        max_length=200,
+        description="The store's name, when the payment notice named it otherwise.",
+    )
+    description: str | None = Field(
+        default=None, max_length=500, description=DESCRIPTION_DESCRIPTION
+    )
+    items: list[ItemInput] = Field(
+        default=[],
+        max_length=50,
+        description="Every product line of the receipt, without shipping, taxes or "
+        "discounts. Replaces the items the expense had.",
     )
 
 
@@ -181,10 +213,26 @@ class ListExpensesInput(ExpenseFilters):
     missing: MissingField | None = Field(
         default=None, description="Only the expenses without this field."
     )
+    amount: Decimal | None = Field(
+        default=None,
+        gt=Decimal(0),
+        max_digits=12,
+        decimal_places=2,
+        description="Only the expenses of exactly this amount.",
+    )
     order_by: ExpenseOrder = Field(
         default=ExpenseOrder.DATE,
         description="date: most recent first. amount: largest first.",
     )
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class SearchItemsInput(ExpenseFilters):
+    query: str = Field(
+        min_length=1, description="Full or partial product name, e.g. collagen."
+    )
+    start_date: date | None = Field(default=None, description="First day, inclusive.")
+    end_date: date | None = Field(default=None, description="Last day, inclusive.")
     limit: int = Field(default=20, ge=1, le=100)
 
 
@@ -210,6 +258,15 @@ class CreateCategoryInput(BaseModel):
 # --- Outputs ---
 
 
+class ItemOut(BaseModel):
+    description: str
+    amount: Decimal | None
+
+    @classmethod
+    def from_item(cls, item: ExpenseItem) -> ItemOut:
+        return cls(description=item.description, amount=item.amount)
+
+
 class ExpenseOut(BaseModel):
     id: int
     amount: Decimal
@@ -220,6 +277,7 @@ class ExpenseOut(BaseModel):
     merchant_reference: str | None
     category: str | None
     payment_method: PaymentMethod
+    items: list[ItemOut] = Field(description="What was bought, from its receipt.")
 
     @classmethod
     def from_expense(cls, expense: Expense) -> ExpenseOut:
@@ -234,6 +292,7 @@ class ExpenseOut(BaseModel):
             merchant_reference=merchant.reference if merchant else None,
             category=expense.category.name if expense.category else None,
             payment_method=expense.payment_method,
+            items=[ItemOut.from_item(item) for item in expense.items],
         )
 
 
@@ -259,6 +318,21 @@ class SpendingOut(BaseModel):
     )
     groups: list[SpendingGroupTotal] = Field(
         default=[], description="The breakdown asked with group_by."
+    )
+
+
+class FoundItem(ItemOut):
+    expense_id: int
+    spent_at: datetime
+    merchant: str | None
+    currency: str
+
+
+class SearchItemsOut(BaseModel):
+    items: list[FoundItem] = Field(description="Most recent first, up to limit.")
+    totals: list[SpendingTotal] = Field(
+        description="What all the matching items with a price cost, one per "
+        "currency, not only the listed ones."
     )
 
 

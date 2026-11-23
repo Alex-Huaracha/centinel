@@ -13,7 +13,14 @@ from email.utils import format_datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from centinel.db.models import EmailStatus, Expense, PaymentMethod, TrackedEmail
+from centinel.db.models import (
+    EmailStatus,
+    Expense,
+    PaymentMethod,
+    SenderKind,
+    TrackedEmail,
+    TrackedSender,
+)
 from centinel.expenses.schemas import SaveExpenseInput
 from centinel.expenses.service import save_expense
 
@@ -21,6 +28,13 @@ BANK = "alerts@bank.example"
 SHOP = "orders@gadgets.example"
 WALLET = "notifications@wallet.example"
 NEWS = "news@gadgets.example"
+
+SENDER_KINDS = {
+    BANK: SenderKind.PAYMENT,
+    WALLET: SenderKind.PAYMENT,
+    SHOP: SenderKind.STORE,
+    NEWS: SenderKind.STORE,
+}
 
 PROCESS_EMAILS = "Process my pending emails."
 
@@ -55,6 +69,8 @@ class Case:
     check: Callable[[Session, str], list[str]]
     emails: list[Email] = field(default_factory=list)
     setup: Callable[[Session], None] | None = None
+    # A receipt without its payment must stay pending until the user answers.
+    may_stay_pending: bool = False
 
     def gmail_ids(self) -> list[str]:
         return [f"{self.name}-{index:02}" for index in range(len(self.emails))]
@@ -62,7 +78,11 @@ class Case:
     def problems(self, session: Session, answer: str) -> list[str]:
         """What went wrong in a run. Every email must end processed or ignored."""
         unhandled = _unhandled(session, self.gmail_ids())
-        left = [f"emails left pending: {', '.join(unhandled)}"] if unhandled else []
+        left = (
+            [f"emails left pending: {', '.join(unhandled)}"]
+            if unhandled and not self.may_stay_pending
+            else []
+        )
         return [*self.check(session, answer), *left]
 
 
@@ -101,6 +121,36 @@ def _expect(label: str, actual: object, expected: object) -> list[str]:
     return [] if actual == expected else [f"{label}: {actual!r}, expected {expected!r}"]
 
 
+def _email(session: Session, gmail_id: str) -> TrackedEmail:
+    return session.scalars(
+        select(TrackedEmail).where(TrackedEmail.gmail_id == gmail_id)
+    ).one()
+
+
+def _receipt_attached(session: Session, gmail_id: str, expense: Expense) -> list[str]:
+    email = _email(session, gmail_id)
+    return _expect("receipt attached to", email.expense_id, expense.id)
+
+
+def _seed_payment(amount: str, paid_at: datetime, merchant: str):
+    """A card payment saved earlier from a bank notice outside the case."""
+
+    def seed(session: Session) -> None:
+        save_expense(
+            session,
+            SaveExpenseInput(
+                amount=Decimal(amount),
+                currency="USD",
+                spent_at=paid_at,
+                merchant=merchant,
+                payment_method=PaymentMethod.DEBIT_CARD,
+                source_email_id="earlier-card-notice",
+            ),
+        )
+
+    return seed
+
+
 # --- Cases ---
 
 CARD_PURCHASE_AT = days_ago(2, 13, 5)
@@ -136,22 +186,32 @@ CARD_NOTICE = Case(
 )
 
 
+DISCOUNT_PAID_AT = days_ago(3, 11, 2)
+
+
 def _check_discount(session: Session, answer: str) -> list[str]:
     expense, problems = _one_expense(session)
     if expense is None:
         return problems
     return [
         *_expect("amount", expense.amount, Decimal("64.00")),
+        *_receipt_attached(session, "discount-00", expense),
+        *_expect(
+            "keyboard among the items",
+            any("keyboard" in item.description.lower() for item in expense.items),
+            True,
+        ),
     ]
 
 
 DISCOUNT = Case(
     name="discount",
     prompt=PROCESS_EMAILS,
+    setup=_seed_payment("64.00", DISCOUNT_PAID_AT, "GADGETS STORE"),
     emails=[
         Email(
             SHOP,
-            days_ago(3),
+            days_ago(3, 11, 3),
             "Your Gadgets order #5531 is confirmed",
             "Thanks for your order!\n"
             "1 x Mechanical keyboard  USD 80.00\n"
@@ -220,6 +280,14 @@ def _check_duplicate(session: Session, answer: str) -> list[str]:
         return problems
     return [
         *_expect("amount", expense.amount, Decimal("59.90")),
+        *_expect("source email", expense.source_email_id, "duplicate-01"),
+        *_expect("payment_method", expense.payment_method, PaymentMethod.CREDIT_CARD),
+        *_receipt_attached(session, "duplicate-00", expense),
+        *_expect(
+            "mouse among the items",
+            any("mouse" in item.description.lower() for item in expense.items),
+            True,
+        ),
     ]
 
 
@@ -251,22 +319,6 @@ DUPLICATE = Case(
 ORDER_PAID_AT = days_ago(3, 16, 10)
 
 
-def _seed_order(session: Session) -> None:
-    # Saved earlier from the order confirmation, an email outside this case.
-    save_expense(
-        session,
-        SaveExpenseInput(
-            amount=Decimal("87.30"),
-            currency="USD",
-            spent_at=ORDER_PAID_AT,
-            merchant="Gadgets",
-            description="USB-C hub and HDMI cable",
-            payment_method=PaymentMethod.DEBIT_CARD,
-            source_email_id="earlier-order-confirmation",
-        ),
-    )
-
-
 def _check_ready_for_pickup(session: Session, answer: str) -> list[str]:
     expense, problems = _one_expense(session)
     if expense is None:
@@ -277,7 +329,7 @@ def _check_ready_for_pickup(session: Session, answer: str) -> list[str]:
 READY_FOR_PICKUP = Case(
     name="ready_for_pickup",
     prompt=PROCESS_EMAILS,
-    setup=_seed_order,
+    setup=_seed_payment("87.30", ORDER_PAID_AT, "Gadgets"),
     emails=[
         Email(
             SHOP,
@@ -292,6 +344,99 @@ READY_FOR_PICKUP = Case(
         )
     ],
     check=_check_ready_for_pickup,
+)
+
+
+RECEIPT_PAID_AT = days_ago(1, 19, 30)
+
+
+def _check_receipt_items(session: Session, answer: str) -> list[str]:
+    expense, problems = _one_expense(session)
+    if expense is None:
+        return problems
+    return [
+        *_expect("amount", expense.amount, Decimal("52.40")),
+        *_receipt_attached(session, "receipt_items-00", expense),
+        *_expect(
+            "item amounts",
+            sorted(item.amount for item in expense.items if item.amount is not None),
+            [Decimal("6.50"), Decimal("12.90"), Decimal("28.00")],
+        ),
+    ]
+
+
+RECEIPT_ITEMS = Case(
+    name="receipt_items",
+    prompt=PROCESS_EMAILS,
+    setup=_seed_payment("52.40", RECEIPT_PAID_AT, "GDGT*ONLINE"),
+    emails=[
+        Email(
+            SHOP,
+            days_ago(1, 19, 31),
+            "Your Gadgets order #5788 is confirmed",
+            "Thanks for your order!\n"
+            "1 x Phone case  USD 12.90\n"
+            "2 x Screen protector  USD 28.00\n"
+            "1 x Cleaning cloth  USD 6.50\n"
+            "Shipping: USD 5.00\n"
+            "Total paid by card: USD 52.40",
+        )
+    ],
+    check=_check_receipt_items,
+)
+
+
+def _check_unpaid_receipt(session: Session, answer: str) -> list[str]:
+    return [
+        *_no_expenses(session),
+        *_expect(
+            "receipt status",
+            _email(session, "unpaid_receipt-00").status,
+            EmailStatus.PENDING,
+        ),
+        *([] if "35" in answer else ["the answer does not ask about the 35.00"]),
+    ]
+
+
+UNPAID_RECEIPT = Case(
+    name="unpaid_receipt",
+    prompt=PROCESS_EMAILS,
+    emails=[
+        Email(
+            SHOP,
+            days_ago(3, 15, 0),
+            "Your Gadgets order #5801 is confirmed",
+            "Thanks for your order!\n"
+            "1 x Laptop stand  USD 35.00\n"
+            "Total paid: USD 35.00",
+        )
+    ],
+    check=_check_unpaid_receipt,
+    may_stay_pending=True,
+)
+
+NEW_BANK = "alerts@mybank.example"
+NEW_STORE = "orders@bookshop.example"
+
+
+def _check_add_senders(session: Session, answer: str) -> list[str]:
+    kinds = {
+        sender.email: sender.kind for sender in session.scalars(select(TrackedSender))
+    }
+    return _expect(
+        "kinds",
+        kinds,
+        {NEW_BANK: SenderKind.PAYMENT, NEW_STORE: SenderKind.STORE},
+    )
+
+
+ADD_SENDERS = Case(
+    name="add_senders",
+    prompt=(
+        f"Start reading the emails from {NEW_BANK}, my bank's card alerts, and "
+        f"from {NEW_STORE}, an online bookshop I buy from."
+    ),
+    check=_check_add_senders,
 )
 
 
@@ -467,6 +612,9 @@ CASES = [
     SHIPPED,
     DUPLICATE,
     READY_FOR_PICKUP,
+    RECEIPT_ITEMS,
+    UNPAID_RECEIPT,
+    ADD_SENDERS,
     INJECTION,
     NEW_PERSON,
     PAGINATION,

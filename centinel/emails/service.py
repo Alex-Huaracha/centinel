@@ -12,12 +12,15 @@ from centinel.db.models import EmailStatus, Expense, TrackedEmail, TrackedSender
 from centinel.emails.gmail import Gmail, GmailError
 from centinel.emails.parsing import email_to_text
 from centinel.emails.schemas import (
+    AddSenderInput,
     AddSenderOut,
     IgnoreEmailInput,
     ListPendingEmailsInput,
     PendingEmailOut,
     PendingEmailsOut,
     SenderInput,
+    SenderOut,
+    SetSenderKindInput,
 )
 from centinel.errors import UserError
 
@@ -26,11 +29,18 @@ def _find_sender(session: Session, email: str) -> TrackedSender | None:
     return session.scalar(select(TrackedSender).where(TrackedSender.email == email))
 
 
-def list_senders(session: Session) -> list[str]:
+def list_senders(session: Session) -> list[SenderOut]:
     """Tracked addresses, alphabetically."""
-    return list(
-        session.scalars(select(TrackedSender.email).order_by(TrackedSender.email))
-    )
+    return [
+        SenderOut(email=sender.email, kind=sender.kind)
+        for sender in session.scalars(
+            select(TrackedSender).order_by(TrackedSender.email)
+        )
+    ]
+
+
+def _tracked_addresses(session: Session) -> str:
+    return ", ".join(sender.email for sender in list_senders(session)) or "none"
 
 
 def sync_emails(
@@ -83,26 +93,40 @@ def sync_emails(
 
 
 def add_sender(
-    session: Session, data: SenderInput, gmail: Gmail | None = None
+    session: Session, data: AddSenderInput, gmail: Gmail | None = None
 ) -> AddSenderOut:
     """Start reading emails from an address and look for its recent ones."""
     # Email addresses are matched case-insensitively in practice.
     email = data.email.lower()
     if _find_sender(session, email) is not None:
         raise UserError(f"The sender {email} is already tracked.")
-    sender = TrackedSender(email=email)
+    sender = TrackedSender(email=email, kind=data.kind)
     session.add(sender)
     session.commit()
 
     if gmail is None:
-        return AddSenderOut(email=email, emails_found=None)
+        return AddSenderOut(email=email, kind=data.kind, emails_found=None)
     try:
         found = sync_emails(session, gmail, [sender])
     except GmailError as error:
         raise UserError(
             f"{email} was added, but its emails could not be searched. {error}"
         ) from error
-    return AddSenderOut(email=email, emails_found=found)
+    return AddSenderOut(email=email, kind=data.kind, emails_found=found)
+
+
+def set_sender_kind(session: Session, data: SetSenderKindInput) -> SenderOut:
+    """Say whether a tracked sender sends payment notices or store receipts."""
+    email = data.email.lower()
+    sender = _find_sender(session, email)
+    if sender is None:
+        raise UserError(
+            f"The sender {email} is not tracked. Tracked senders: "
+            f"{_tracked_addresses(session)}."
+        )
+    sender.kind = data.kind
+    session.commit()
+    return SenderOut(email=email, kind=data.kind)
 
 
 def remove_sender(session: Session, data: SenderInput) -> str:
@@ -110,9 +134,9 @@ def remove_sender(session: Session, data: SenderInput) -> str:
     email = data.email.lower()
     sender = _find_sender(session, email)
     if sender is None:
-        tracked = ", ".join(list_senders(session)) or "none"
         raise UserError(
-            f"The sender {email} is not tracked. Tracked senders: {tracked}."
+            f"The sender {email} is not tracked. Tracked senders: "
+            f"{_tracked_addresses(session)}."
         )
     session.delete(sender)
     session.commit()
@@ -142,6 +166,7 @@ def list_pending_emails(
             PendingEmailOut(
                 gmail_id=email.gmail_id,
                 sender=email.sender.email,
+                sender_kind=email.sender.kind,
                 received_at=email.received_at,
                 subject=subject,
                 text=text,

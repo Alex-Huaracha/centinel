@@ -6,7 +6,6 @@ are thin adapters over these functions.
 """
 
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
 
 from sqlalchemy import (
     ColumnElement,
@@ -25,23 +24,29 @@ from centinel.db.models import (
     Category,
     EmailStatus,
     Expense,
+    ExpenseItem,
     ExpenseSource,
     Merchant,
+    SenderKind,
     TrackedEmail,
 )
 from centinel.errors import UserError
 from centinel.expenses.schemas import (
+    AttachReceiptInput,
     CreateCategoryInput,
     DeleteExpenseInput,
     ExpenseFilters,
     ExpenseOrder,
     ExpenseOut,
     FindMerchantInput,
+    FoundItem,
     GetSpendingInput,
     ListExpensesInput,
     MerchantOut,
     MissingField,
     SaveExpenseInput,
+    SearchItemsInput,
+    SearchItemsOut,
     SetMerchantCategoryInput,
     SetMerchantCategoryOut,
     SpendingGroup,
@@ -107,35 +112,32 @@ def _usual_currency(session: Session) -> str:
     return currency
 
 
-# A store's later emails (ready for pickup, delivered) can arrive days after the
-# purchase, and the bank notice may carry another date than the store's.
-DUPLICATE_WINDOW = timedelta(days=3)
-
-
-def _possible_duplicates(
-    session: Session, amount: Decimal, currency: str, spent_at: datetime
-) -> list[Expense]:
-    """Expenses of the same amount close in time. The merchant is not compared:
-    the store and the bank name the same purchase differently."""
-    return list(
-        session.scalars(
-            select(Expense)
-            .where(
-                Expense.amount == amount,
-                Expense.currency == currency,
-                Expense.spent_at.between(
-                    spent_at - DUPLICATE_WINDOW, spent_at + DUPLICATE_WINDOW
-                ),
-            )
-            .order_by(Expense.spent_at)
-        )
+def _set_kind_hint(email: TrackedEmail) -> str:
+    return (
+        f"The sender {email.sender.email} has no kind yet: ask the user whether it "
+        "sends payment notices or store receipts, and set it with set_sender_kind."
     )
 
 
-def _describe(expense: Expense) -> str:
-    merchant = f" at {expense.merchant.name}" if expense.merchant else ""
-    day = expense.spent_at.astimezone(get_settings().timezone).date()
-    return f"#{expense.id} ({expense.currency} {expense.amount}{merchant} on {day})"
+def _check_payment_notice(session: Session, gmail_id: str) -> None:
+    """Only payment notices create expenses: a store receipt repeats an amount
+    that a payment notice already tells, so saving it would count it twice."""
+    email = session.scalar(
+        select(TrackedEmail).where(TrackedEmail.gmail_id == gmail_id)
+    )
+    if email is None:
+        return
+    match email.sender.kind:
+        case None:
+            raise UserError(_set_kind_hint(email))
+        case SenderKind.STORE:
+            raise UserError(
+                f"The email {gmail_id} is a store receipt, which never creates an "
+                "expense. Find the expense of its payment with list_expenses and "
+                "use attach_receipt."
+            )
+        case SenderKind.PAYMENT:
+            pass
 
 
 def _start_of_day(day: date) -> datetime:
@@ -204,21 +206,8 @@ def save_expense(session: Session, data: SaveExpenseInput) -> ExpenseOut:
     ):
         raise UserError(f"The email {data.source_email_id} was already registered.")
     currency = data.currency or _usual_currency(session)
-    spent_at = data.spent_at or datetime.now(UTC)
-
-    # Only emails are checked: one purchase sends several of them, while two
-    # equal expenses the user tells in chat are two real ones.
-    if data.source_email_id is not None and not data.not_duplicate:
-        duplicates = _possible_duplicates(session, data.amount, currency, spent_at)
-        if duplicates:
-            raise UserError(
-                "Not saved: possible duplicate of "
-                f"{', '.join(_describe(expense) for expense in duplicates)}. If the "
-                "email is an order status update, close it with ignore_email. If it "
-                "is the same purchase, add what it tells with update_expense and "
-                "close it with ignore_email. Only if it clearly is a different "
-                "purchase, call save_expense again with not_duplicate set to true."
-            )
+    if data.source_email_id is not None:
+        _check_payment_notice(session, data.source_email_id)
 
     merchant = (
         _get_or_create_merchant(session, data.merchant, data.merchant_reference)
@@ -236,7 +225,7 @@ def save_expense(session: Session, data: SaveExpenseInput) -> ExpenseOut:
     expense = Expense(
         amount=data.amount,
         currency=currency,
-        spent_at=spent_at,
+        spent_at=data.spent_at or datetime.now(UTC),
         description=data.description,
         merchant=merchant,
         category=category,
@@ -281,6 +270,12 @@ def delete_expense(session: Session, data: DeleteExpenseInput) -> ExpenseOut:
     if expense is None:
         raise UserError(f"There is no expense with id {data.id}.")
     deleted = ExpenseOut.from_expense(expense)
+    # Its receipts are read again, to be attached to the right expense.
+    session.execute(
+        update(TrackedEmail)
+        .where(TrackedEmail.expense_id == expense.id)
+        .values(status=EmailStatus.PENDING, expense_id=None)
+    )
     if expense.source_email_id is not None:
         # Its email was not an expense after all, and must not be read again.
         session.execute(
@@ -291,6 +286,45 @@ def delete_expense(session: Session, data: DeleteExpenseInput) -> ExpenseOut:
     session.delete(expense)
     session.commit()
     return deleted
+
+
+def attach_receipt(session: Session, data: AttachReceiptInput) -> ExpenseOut:
+    """Complete an expense with what its store receipt tells, and close the receipt."""
+    expense = session.get(Expense, data.expense_id)
+    if expense is None:
+        raise UserError(f"There is no expense with id {data.expense_id}.")
+    email = session.scalar(
+        select(TrackedEmail).where(TrackedEmail.gmail_id == data.gmail_id)
+    )
+    if email is None or email.status != EmailStatus.PENDING:
+        raise UserError(f"There is no pending email {data.gmail_id}.")
+    match email.sender.kind:
+        case None:
+            raise UserError(_set_kind_hint(email))
+        case SenderKind.PAYMENT:
+            raise UserError(
+                f"The email {data.gmail_id} is a payment notice: save it with "
+                "save_expense instead."
+            )
+        case SenderKind.STORE:
+            pass
+
+    if data.merchant is not None:
+        merchant = _get_or_create_merchant(session, data.merchant)
+        expense.merchant = merchant
+        if expense.category is None:
+            expense.category = merchant.default_category
+    if data.description is not None:
+        expense.description = data.description
+    if data.items:
+        expense.items = [
+            ExpenseItem(description=item.description, amount=item.amount)
+            for item in data.items
+        ]
+    email.status = EmailStatus.PROCESSED
+    email.expense_id = expense.id
+    session.commit()
+    return ExpenseOut.from_expense(expense)
 
 
 def _spending_query(
@@ -357,10 +391,54 @@ def list_expenses(session: Session, data: ListExpensesInput) -> list[ExpenseOut]
             stmt = stmt.where(
                 or_(Expense.description.is_(None), Expense.description == "")
             )
+    if data.amount is not None:
+        stmt = stmt.where(Expense.amount == data.amount)
     if data.order_by == ExpenseOrder.AMOUNT:
         stmt = stmt.order_by(Expense.amount.desc())
     stmt = stmt.order_by(Expense.spent_at.desc()).limit(data.limit)
     return [ExpenseOut.from_expense(expense) for expense in session.scalars(stmt)]
+
+
+def search_items(session: Session, data: SearchItemsInput) -> SearchItemsOut:
+    """Items whose description contains the query, and what they cost in total."""
+    matching = _filter_expenses(
+        session,
+        select(ExpenseItem, Expense)
+        .join(Expense)
+        .where(ExpenseItem.description.ilike(f"%{data.query.strip()}%")),
+        data,
+        data.start_date,
+        data.end_date,
+    )
+    found = session.execute(
+        matching.order_by(Expense.spent_at.desc(), ExpenseItem.id).limit(data.limit)
+    )
+    items = [
+        FoundItem(
+            description=item.description,
+            amount=item.amount,
+            expense_id=expense.id,
+            spent_at=expense.spent_at,
+            merchant=expense.merchant.name if expense.merchant else None,
+            currency=expense.currency,
+        )
+        for item, expense in found
+    ]
+    totals_query = (
+        matching.with_only_columns(
+            Expense.currency, func.sum(ExpenseItem.amount), func.count()
+        )
+        .where(ExpenseItem.amount.is_not(None))
+        .group_by(Expense.currency)
+        .order_by(Expense.currency)
+    )
+    totals = [
+        SpendingTotal(currency=currency, total=total, count=count)
+        for currency, total, count in session.execute(totals_query)
+        # Never None: only items with a price are summed.
+        if total is not None
+    ]
+    return SearchItemsOut(items=items, totals=totals)
 
 
 def find_merchant(session: Session, data: FindMerchantInput) -> list[MerchantOut]:

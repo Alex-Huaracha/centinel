@@ -33,15 +33,18 @@ flowchart LR
 
 An email becomes an expense like this:
 
-1. You tell the agent which addresses send your receipts (`add_sender`).
+1. You tell the agent which addresses to read (`add_sender`), each one either a
+   **payment** sender (bank, card or wallet notices: money left your account)
+   or a **store** sender (order receipts: what you bought).
 2. When you ask it to check your emails, Centinel searches the last 30 days of
    those senders through a read-only Google Apps Script and records the new ones
    as pending. Only the Gmail id and a status are stored, never the content.
 3. `list_pending_emails` fetches each pending email and turns it into plain text
    for the agent.
-4. The agent saves it with `save_expense`, merges it with an expense already
-   saved from another email of the same purchase, or marks it with
-   `ignore_email` when it is not an expense.
+4. A payment notice becomes an expense (`save_expense`). A store receipt never
+   does: the agent attaches it to the expense of its payment (`attach_receipt`),
+   adding what was bought, item by item. Anything else, such as ads or "ready
+   for pickup" notices, is marked with `ignore_email`.
 5. For payees with no learned category, or emails that do not say what was
    bought, the agent asks you and teaches the answer back to Centinel.
 
@@ -52,10 +55,13 @@ An email becomes an expense like this:
   categorized expense, and its later expenses get it automatically.
 - **People told apart:** when a notice names the payee only partly ("John Sm\*"
   and a masked number), the visible digits are stored as a merchant reference.
-- **Duplicates merged:** the store's order confirmation and the bank's card
-  notice of one purchase become a single expense. An email whose amount matches
-  an expense of the last days is refused as a possible duplicate until the agent
-  confirms it is a different purchase.
+- **One expense per payment:** only payment notices create expenses, so the
+  store's confirmation, its "ready for pickup" notice and the bank's card notice
+  of one purchase can never count it twice. The server enforces it: saving a
+  store receipt as an expense is refused.
+- **What you bought:** receipts add their items to the expense, and
+  `search_items` answers questions like "how much did I spend on coffee beans
+  this year?".
 - **Noise ignored:** ads, order status updates, money received and transfers
   between your own accounts are not counted as expenses.
 - **Questions over guesses:** when the payee, amount or purpose is unclear, the

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from centinel.config import get_settings
 from centinel.db.models import Base, Category, TrackedSender
-from evals.cases import Case
+from evals.cases import SENDER_KINDS, Case
 
 EVAL_DATABASE = "centinel_eval"
 
@@ -64,7 +64,7 @@ def reset(engine: Engine, case: Case) -> None:
     with Session(engine) as session:
         session.add_all(Category(name=name) for name in DEFAULT_CATEGORIES)
         session.add_all(
-            TrackedSender(email=sender)
+            TrackedSender(email=sender, kind=SENDER_KINDS[sender])
             for sender in sorted({email.sender for email in case.emails})
         )
         session.commit()
