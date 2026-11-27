@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from centinel.config import get_settings
 from centinel.db.models import EmailStatus, Expense, TrackedEmail, TrackedSender
 from centinel.emails.gmail import Gmail, GmailError
-from centinel.emails.parsing import email_to_text
+from centinel.emails.parsing import email_to_text, recipient_names
+from centinel.emails.privacy import redact
 from centinel.emails.schemas import (
     AddSenderInput,
     AddSenderOut,
@@ -162,14 +163,15 @@ def list_pending_emails(
             email.status = EmailStatus.IGNORED
             continue
         subject, text = email_to_text(raw)
+        private_terms = [*get_settings().private_terms, *recipient_names(raw)]
         emails.append(
             PendingEmailOut(
                 gmail_id=email.gmail_id,
                 sender=email.sender.email,
                 sender_kind=email.sender.kind,
                 received_at=email.received_at,
-                subject=subject,
-                text=text,
+                subject=redact(subject, private_terms),
+                text=redact(text, private_terms),
             )
         )
     session.commit()

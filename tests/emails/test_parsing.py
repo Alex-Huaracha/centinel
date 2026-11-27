@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from centinel.emails.parsing import MAX_TEXT_LENGTH, email_to_text
+from centinel.emails.parsing import MAX_TEXT_LENGTH, email_to_text, recipient_names
 
 # Invented email with the layout of a real Yape payment notice.
 YAPE_EML = (Path(__file__).parent / "fixtures" / "yape.eml").read_bytes()
@@ -48,3 +48,27 @@ def test_email_without_text_body_is_empty():
     _, text = email_to_text(_email("image/png", ""))
 
     assert text == ""
+
+
+def _to(header: str) -> bytes:
+    return f"To: {header}\r\nSubject: Test\r\n\r\nHola".encode()
+
+
+def test_recipient_names_are_given_whole_and_word_by_word():
+    assert recipient_names(_to("María de la Cruz <maria@mail.example>")) == [
+        "María de la Cruz",
+        "María",
+        "Cruz",
+    ]
+
+
+def test_encoded_recipient_names_are_decoded():
+    header = "=?utf-8?q?Jos=C3=A9_P=C3=A9rez?= <jose@mail.example>"
+
+    assert recipient_names(_to(header))[0] == "José Pérez"
+
+
+def test_recipients_without_a_name_give_none():
+    assert recipient_names(_to("jose@mail.example")) == []
+    assert recipient_names(_to('"jose@mail.example" <jose@mail.example>')) == []
+    assert recipient_names(b"Subject: Test\r\n\r\nHola") == []

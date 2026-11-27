@@ -101,6 +101,12 @@ An email becomes an expense like this:
 - **Secret handling:** the Apps Script is protected by a shared secret that
   lives only in `.env`. HTTP request logging is silenced and error messages are
   scrubbed so the secret never reaches logs, with a test that guards it.
+- **Personal data hidden from the model:** receipts carry the buyer's name,
+  address and phone, which the agent never needs. Before it reads an email,
+  Centinel replaces phones, emails, card and document numbers with placeholders,
+  as well as your name, taken from the email's `To` header, and the address
+  parts you may list in `PRIVATE_TERMS`, so they never reach the model provider. The agent is also told not to record personal data,
+  and an eval checks that a receipt full of it leaves none in the database.
 - **Minimal data:** email contents are never stored; only their ids and status.
 
 ## Tech stack

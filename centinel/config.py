@@ -1,8 +1,9 @@
 from functools import lru_cache
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, HttpUrl, PostgresDsn, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, HttpUrl, PostgresDsn, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -25,6 +26,17 @@ class Settings(BaseSettings):
     gmail_script_secret: SecretStr | None = None
     # How many days back each email search looks.
     email_lookback_days: int = Field(default=30, ge=1)
+    # The parts of the user's address and the like, hidden from the agent in
+    # every email it reads; their name is hidden anyway, taken from each email's
+    # To header. Separated by ";", since addresses have commas.
+    private_terms: Annotated[list[str], NoDecode] = []
+
+    @field_validator("private_terms", mode="before")
+    @classmethod
+    def _split_terms(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [term.strip() for term in value.split(";") if term.strip()]
+        return value
 
 
 @lru_cache

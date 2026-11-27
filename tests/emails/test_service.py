@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from centinel.config import get_settings
 from centinel.db.models import EmailStatus, SenderKind, TrackedEmail
 from centinel.emails.gmail import FoundEmail, GmailError
 from centinel.emails.schemas import (
@@ -254,6 +255,35 @@ def test_list_pending_emails_oldest_first_with_text(session: Session):
     assert result.emails[0].text == "S/ 20.00"
     assert result.emails[0].sender_kind == SenderKind.PAYMENT
     assert result.remaining == 1
+
+
+def test_list_pending_emails_hides_personal_data(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(get_settings(), "private_terms", ["Juan", "Arequipa 1234"])
+    gmail = _pending_setup(session, 1)
+    gmail.raws["g-1"] = (
+        b"Subject: Juan, tu pedido\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Enviar a: Av. Arequipa 1234\r\nCelular: 984 123 456\r\nTotal: S/ 20.00"
+    )
+
+    email = _list(session, gmail).emails[0]
+
+    assert email.subject == "[private], tu pedido"
+    assert email.text == "Enviar a: Av. [private]\nCelular: [phone]\nTotal: S/ 20.00"
+
+
+def test_list_pending_emails_hides_the_recipients_name(session: Session):
+    gmail = _pending_setup(session, 1)
+    gmail.raws["g-1"] = (
+        b"To: Juan Perez <juan@mail.example>\r\nSubject: Juan, tu pedido\r\n\r\n"
+        b"Hola JUAN PEREZ, total: S/ 20.00"
+    )
+
+    email = _list(session, gmail).emails[0]
+
+    assert email.subject == "[private], tu pedido"
+    assert email.text == "Hola [private], total: S/ 20.00"
 
 
 def test_list_pending_emails_finds_new_ones(session: Session):

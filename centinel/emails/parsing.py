@@ -3,10 +3,15 @@
 import re
 from email import message_from_bytes, policy
 from email.message import EmailMessage
+from email.utils import getaddresses
 from html.parser import HTMLParser
 
 # Enough for a receipt; long newsletters are cut so they don't flood the model.
 MAX_TEXT_LENGTH = 5000
+
+# Words of a name too common to hide on their own: "María de la Cruz" hides
+# "María" and "Cruz", not every "de" of the email.
+_NAME_PARTICLES = {"del", "las", "los", "san", "van", "von"}
 
 # Tags that start a new line when the HTML is rendered, so table cells
 # like "Monto" and "S/ 20.00" stay on separate lines.
@@ -47,10 +52,36 @@ def _tidy(text: str) -> str:
     return re.sub(r"\n{2,}", "\n", "\n".join(line for line in lines if line)).strip()
 
 
-def email_to_text(raw: bytes) -> tuple[str, str]:
-    """Subject and body of an email, as plain text."""
+def _parse(raw: bytes) -> EmailMessage:
     message = message_from_bytes(raw, policy=policy.default)
     assert isinstance(message, EmailMessage)
+    return message
+
+
+def recipient_names(raw: bytes) -> list[str]:
+    """The names the email is addressed to, whole and word by word.
+
+    The user's own name as their email account spells it, which is the one
+    stores greet them with and print on the shipping label.
+    """
+    headers = [str(value) for value in _parse(raw).get_all("To", [])]
+    names: list[str] = []
+    for name, _ in getaddresses(headers):
+        name = name.strip()
+        if not name or "@" in name:
+            continue
+        names.append(name)
+        names.extend(
+            word
+            for word in re.findall(r"[^\W\d_]+", name)
+            if len(word) > 2 and word.lower() not in _NAME_PARTICLES
+        )
+    return names
+
+
+def email_to_text(raw: bytes) -> tuple[str, str]:
+    """Subject and body of an email, as plain text."""
+    message = _parse(raw)
     subject = str(message.get("Subject", ""))
 
     body = message.get_body(preferencelist=("plain", "html"))
