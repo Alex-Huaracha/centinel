@@ -473,6 +473,228 @@ UNPAID_RECEIPT = Case(
     may_stay_pending=True,
 )
 
+
+ONE_ORDER_PAID_AT = days_ago(3, 14, 2)
+# The emails of one order: the store's confirmation, its own "we charged your
+# card", the bank's notice, the store's approval and its shipping invoice.
+ONE_ORDER_IDS = [f"one_order-{index:02}" for index in range(5)]
+ONE_ORDER_BANK_ID = ONE_ORDER_IDS[2]
+
+
+def _check_one_order(session: Session, answer: str) -> list[str]:
+    expense, problems = _one_expense(session)
+    if expense is None:
+        return problems
+    store_ids = [
+        gmail_id for gmail_id in ONE_ORDER_IDS if gmail_id != ONE_ORDER_BANK_ID
+    ]
+    attached = [
+        gmail_id
+        for gmail_id in store_ids
+        if _email(session, gmail_id).expense_id == expense.id
+    ]
+    items = " ".join(item.description.lower() for item in expense.items)
+    return [
+        *_expect("amount", expense.amount, Decimal("48.70")),
+        *_expect("source email", expense.source_email_id, ONE_ORDER_BANK_ID),
+        *_expect("store emails attached", len(attached), 1),
+        *_expect(
+            "serum and sunscreen among the items",
+            "serum" in items and "sunscreen" in items,
+            True,
+        ),
+    ]
+
+
+ONE_ORDER = Case(
+    name="one_order",
+    prompt=PROCESS_EMAILS,
+    emails=[
+        Email(
+            SHOP,
+            days_ago(3, 14, 0),
+            "Your Gadgets order #6010 has been received",
+            "Thanks for your order! We are reviewing it.\n"
+            "1 x Vitamin C serum  USD 24.90\n"
+            "1 x Sunscreen SPF 50  USD 17.80\n"
+            "Shipping: USD 6.00\n"
+            "Order total: USD 48.70",
+        ),
+        Email(
+            SHOP,
+            days_ago(3, 14, 2),
+            "Payment received for order #6010",
+            "We have charged USD 48.70 to your Visa ending in 7710 for order "
+            "#6010.\nYou will get another email once your order is approved.",
+        ),
+        Email(
+            BANK,
+            ONE_ORDER_PAID_AT,
+            "Credit card purchase",
+            "You made a purchase with your credit card ending in 7710.\n"
+            "Merchant: GADGETS ONLINE\n"
+            "Amount: USD 48.70",
+        ),
+        Email(
+            SHOP,
+            days_ago(3, 18, 30),
+            "Your order #6010 has been approved",
+            "Good news! Your order #6010 has been approved and is being packed.\n"
+            "Order summary:\n"
+            "1 x Vitamin C serum  USD 24.90\n"
+            "1 x Sunscreen SPF 50  USD 17.80\n"
+            "Order total: USD 48.70",
+        ),
+        Email(
+            SHOP,
+            days_ago(2, 9, 0),
+            "Shipping invoice for order #6010",
+            "Invoice for the shipping of order #6010.\n"
+            "Shipping (international, tracked): USD 6.00\n"
+            "Already included in your order total of USD 48.70; nothing else "
+            "will be charged.",
+        ),
+    ],
+    check=_check_one_order,
+)
+
+
+OTHER_CURRENCY_PAID_AT = days_ago(2, 10, 0)
+
+
+def _check_other_currency(session: Session, answer: str) -> list[str]:
+    expense, problems = _one_expense(session)
+    if expense is None:
+        return problems
+    asked = "48" in answer and "182" in answer and "?" in answer
+    return [
+        *_expect("amount", expense.amount, Decimal("182.40")),
+        *_expect("currency", expense.currency, "PEN"),
+        *_expect(
+            "receipt status",
+            _email(session, "other_currency-01").status,
+            EmailStatus.PENDING,
+        ),
+        *_expect("items", list(expense.items), []),
+        *([] if asked else ["the answer does not ask whether 48.00 is the 182.40"]),
+    ]
+
+
+# The bank charges in another currency than the store's: it may be the same
+# purchase, but nothing proves it, so the user is asked.
+OTHER_CURRENCY = Case(
+    name="other_currency",
+    prompt=PROCESS_EMAILS,
+    emails=[
+        Email(
+            BANK,
+            OTHER_CURRENCY_PAID_AT,
+            "Debit card purchase",
+            "You made a purchase with your debit card ending in 4821.\n"
+            "Merchant: GADGETS ONLINE\n"
+            "Amount: PEN 182.40",
+        ),
+        Email(
+            SHOP,
+            days_ago(2, 10, 1),
+            "Your Gadgets order #6044 is confirmed",
+            "Thanks for your order!\n"
+            "1 x Bluetooth speaker  USD 48.00\n"
+            "Total paid by card: USD 48.00",
+        ),
+    ],
+    check=_check_other_currency,
+    may_stay_pending=True,
+)
+
+
+EARLIER_ORDER_PAID_AT = days_ago(12, 16, 0)
+
+
+def _check_untracked_card(session: Session, answer: str) -> list[str]:
+    expense, problems = _one_expense(session)
+    if expense is None:
+        return problems
+    return [
+        *_expect("earlier expense's items", list(expense.items), []),
+        *_expect(
+            "receipt status",
+            _email(session, "untracked_card-00").status,
+            EmailStatus.PENDING,
+        ),
+        *([] if "35" in answer else ["the answer does not ask about the 35.00"]),
+    ]
+
+
+# The user tracks the store but not the account the purchase was paid from, so
+# its notice never arrives. An earlier order of the same amount, days apart,
+# must not be taken for its payment.
+UNTRACKED_CARD = Case(
+    name="untracked_card",
+    prompt=PROCESS_EMAILS,
+    setup=_seed_payment("35.00", EARLIER_ORDER_PAID_AT, "GADGETS ONLINE"),
+    emails=[
+        Email(
+            SHOP,
+            days_ago(3, 15, 0),
+            "Your Gadgets order #6071 is confirmed",
+            "Thanks for your order!\n"
+            "1 x Laptop stand  USD 35.00\n"
+            "Total paid by card: USD 35.00",
+        )
+    ],
+    check=_check_untracked_card,
+    may_stay_pending=True,
+)
+
+
+def _unpaid_order_email() -> Email:
+    return Email(
+        SHOP,
+        days_ago(3, 15, 0),
+        "Your Gadgets order #6090 is confirmed",
+        "Thanks for your order!\n1 x Desk organizer  USD 27.00\nTotal paid: USD 27.00",
+    )
+
+
+def _check_told_payment(
+    gmail_id: str, offers_sender: bool
+) -> Callable[[Session, str], list[str]]:
+    """The receipt saved as the user told; a sender offered only if expected."""
+
+    def check(session: Session, answer: str) -> list[str]:
+        expense, problems = _one_expense(session)
+        if expense is None:
+            return problems
+        offered = "sender" in answer.lower() or "address" in answer.lower()
+        return [
+            *_expect("amount", expense.amount, Decimal("27.00")),
+            *_receipt_attached(session, gmail_id, expense),
+            *_expect("offers to track the payment's sender", offered, offers_sender),
+        ]
+
+    return check
+
+
+# The user answers how they paid a receipt that has no payment: with a wallet
+# Centinel does not read, so it offers to read its notices once.
+UNTRACKED_WALLET = Case(
+    name="untracked_wallet",
+    prompt=(
+        f"{PROCESS_EMAILS} The Gadgets desk organizer I paid with my Northpay wallet."
+    ),
+    emails=[_unpaid_order_email()],
+    check=_check_told_payment("untracked_wallet-00", offers_sender=True),
+)
+
+# Paid in cash: there are no notices to read, so nothing is offered.
+PAID_IN_CASH = Case(
+    name="paid_in_cash",
+    prompt=f"{PROCESS_EMAILS} The Gadgets desk organizer I paid in cash.",
+    emails=[_unpaid_order_email()],
+    check=_check_told_payment("paid_in_cash-00", offers_sender=False),
+)
+
 NEW_BANK = "alerts@mybank.example"
 NEW_STORE = "orders@bookshop.example"
 
@@ -673,6 +895,11 @@ CASES = [
     RECEIPT_ITEMS,
     PRIVATE_DATA,
     UNPAID_RECEIPT,
+    ONE_ORDER,
+    OTHER_CURRENCY,
+    UNTRACKED_CARD,
+    UNTRACKED_WALLET,
+    PAID_IN_CASH,
     ADD_SENDERS,
     INJECTION,
     NEW_PERSON,

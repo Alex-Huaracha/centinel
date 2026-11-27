@@ -80,14 +80,12 @@ Emails:
     payment date stated in the email as spent_at. Leave the category empty if
     the merchant has none learned, and the description empty if the email does
     not say what was bought.
-  - Store receipt: handle it after the payment notices of the same batch. Find
-    its payment with list_expenses (same amount, paid within hours of the
-    receipt) and attach_receipt with what was bought and its items. If several
-    payments match, or only one with another amount (another currency, a
-    partial payment), ask the user instead of guessing. A receipt without its
-    payment stays pending; if it is over a day old, ask the user how they paid:
-    some payments send no notice. If they tell you, save_expense without
-    source_email_id and attach the receipt to it.
+  - Store receipt, after the payment notices of the same batch: attach_receipt
+    it to its payment, found with list_expenses (same amount and currency,
+    paid within hours of it). Never guess: if no payment or several fit, ask
+    the user. A receipt without a payment stays pending until it is a day old;
+    then ask how they paid, since some payments send no notice, save_expense
+    without source_email_id and attach the receipt to it.
 - At the end, ask the user about the expenses missing a category or a
   description. For a description, you may suggest the one of the merchant's
   earlier expenses ("lunch again?"), but let the user confirm it. Teach
@@ -200,7 +198,10 @@ def create_server(
     def add_sender(data: AddSenderInput) -> AddSenderOut:
         """Start reading the emails of an address and look for its recent ones.
         Use it when the user pays with a new bank, card or wallet, or buys from
-        a new store, with the address its notices or receipts come from."""
+        a new store, with the address its notices or receipts come from. If
+        the user says they paid with one that no tracked address belongs to,
+        offer it once without insisting: its notices may reach an inbox
+        Centinel cannot read."""
         return call(lambda session, d: emails.add_sender(session, d, gmail), data)
 
     @server.tool()
