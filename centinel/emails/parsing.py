@@ -58,15 +58,24 @@ def _parse(raw: bytes) -> EmailMessage:
     return message
 
 
+def _recipients(raw: bytes) -> list[tuple[str, str]]:
+    headers = [str(value) for value in _parse(raw).get_all("To", [])]
+    return getaddresses(headers)
+
+
+def recipient_addresses(raw: bytes) -> list[str]:
+    """The addresses the email is sent to: the user's own."""
+    return [address for _, address in _recipients(raw) if "@" in address]
+
+
 def recipient_names(raw: bytes) -> list[str]:
     """The names the email is addressed to, whole and word by word.
 
     The user's own name as their email account spells it, which is the one
     stores greet them with and print on the shipping label.
     """
-    headers = [str(value) for value in _parse(raw).get_all("To", [])]
     names: list[str] = []
-    for name, _ in getaddresses(headers):
+    for name, _ in _recipients(raw):
         name = name.strip()
         if not name or "@" in name:
             continue

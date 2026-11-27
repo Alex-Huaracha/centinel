@@ -1,6 +1,11 @@
 from pathlib import Path
 
-from centinel.emails.parsing import MAX_TEXT_LENGTH, email_to_text, recipient_names
+from centinel.emails.parsing import (
+    MAX_TEXT_LENGTH,
+    email_to_text,
+    recipient_addresses,
+    recipient_names,
+)
 
 # Invented email with the layout of a real Yape payment notice.
 YAPE_EML = (Path(__file__).parent / "fixtures" / "yape.eml").read_bytes()
@@ -72,3 +77,9 @@ def test_recipients_without_a_name_give_none():
     assert recipient_names(_to("jose@mail.example")) == []
     assert recipient_names(_to('"jose@mail.example" <jose@mail.example>')) == []
     assert recipient_names(b"Subject: Test\r\n\r\nHola") == []
+
+
+def test_recipient_addresses_are_the_users_own():
+    raw = _to('Jane Roe <jane@mail.example>, "x" <x@mail.example>')
+
+    assert recipient_addresses(raw) == ["jane@mail.example", "x@mail.example"]

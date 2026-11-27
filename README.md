@@ -104,9 +104,11 @@ An email becomes an expense like this:
 - **Personal data hidden from the model:** receipts carry the buyer's name,
   address and phone, which the agent never needs. Before it reads an email,
   Centinel replaces phones, emails, card and document numbers with placeholders,
-  as well as your name, taken from the email's `To` header, and the address
-  parts you may list in `PRIVATE_TERMS`, so they never reach the model provider. The agent is also told not to record personal data,
-  and an eval checks that a receipt full of it leaves none in the database.
+  as well as your name and username when the email's `To` header carries them,
+  and the words of your name and parts of your address you list in
+  `PRIVATE_TERMS`, so they never reach the model provider. The agent is also
+  told not to record personal data, and an eval checks that a receipt full of
+  it leaves none in the database.
 - **Minimal data:** email contents are never stored; only their ids and status.
 
 ## Tech stack
@@ -143,7 +145,14 @@ that runs local (stdio) servers. Tested with
 
 4. Optional, for email intake: deploy the Apps Script by following
    [`apps_script/README.md`](apps_script/README.md) and fill in
-   `GMAIL_SCRIPT_URL` and `GMAIL_SCRIPT_SECRET`.
+   `GMAIL_SCRIPT_URL` and `GMAIL_SCRIPT_SECRET`. Then preview what the agent
+   will read: this prints the recent emails of a sender with your personal data
+   hidden, without sending them to the model or saving anything. If some of it
+   still shows, such as your address, add it to `PRIVATE_TERMS`.
+
+   ```sh
+   uv run python -m centinel.emails.preview orders@shop.example
+   ```
 
 5. Add Centinel to your MCP client and restart it. This is the config for Claude
    Desktop (Settings → Developer → Edit config); other clients take the same

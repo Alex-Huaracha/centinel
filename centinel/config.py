@@ -26,9 +26,10 @@ class Settings(BaseSettings):
     gmail_script_secret: SecretStr | None = None
     # How many days back each email search looks.
     email_lookback_days: int = Field(default=30, ge=1)
-    # The parts of the user's address and the like, hidden from the agent in
-    # every email it reads; their name is hidden anyway, taken from each email's
-    # To header. Separated by ";", since addresses have commas.
+    # The words of the user's name and the parts of their address, hidden from
+    # the agent in every email it reads. Many stores leave the name out of the
+    # To header, where it is taken from otherwise. Separated by ";", since
+    # addresses have commas.
     private_terms: Annotated[list[str], NoDecode] = []
 
     @field_validator("private_terms", mode="before")

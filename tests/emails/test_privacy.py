@@ -93,3 +93,46 @@ def test_what_the_agent_needs_is_kept():
     _, text = email_to_text(YAPE_EML)
 
     assert redact(text, TERMS) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Estimada jane.doe.roe,",
+        "Estimada jane.doe.r...,",
+        "Nombre: JANE.DOE.ROE",
+    ],
+)
+def test_the_users_own_username_is_hidden_even_cut_short(text: str):
+    hidden = redact(text, own_addresses=["jane.doe.roe@mail.example"])
+
+    assert "jane" not in hidden.lower()
+    assert "[email]" in hidden
+
+
+def test_other_words_that_share_a_shorter_start_are_kept():
+    assert redact("Janet Doe", own_addresses=["jane.doe.roe@mail.example"]) == (
+        "Janet Doe"
+    )
+
+
+def test_a_short_username_is_hidden_only_whole():
+    own = ["ana@mail.example"]
+
+    assert redact("Hola ana, Anabel", own_addresses=own) == "Hola [email], Anabel"
+
+
+def test_a_long_username_is_hidden_whole_even_when_its_start_is_a_term():
+    hidden = redact(
+        "Estimada jane.doe.r...,",
+        ["Jane"],
+        own_addresses=["jane.doe.roe@mail.example"],
+    )
+
+    assert hidden == "Estimada [email],"
+
+
+def test_a_short_username_that_is_a_term_is_told_as_a_name():
+    assert redact("Hola Juan", ["Juan"], own_addresses=["juan@mail.example"]) == (
+        "Hola [private]"
+    )

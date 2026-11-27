@@ -5,9 +5,9 @@ agent needs none of them to register an expense, so they are replaced by
 placeholders such as [phone] before the text leaves Centinel.
 
 Data with a fixed shape (emails, phones, cards, document numbers) is found by
-its shape. Names and addresses have none: the user's name is taken from the
-email's To header, and the user may list their address in PRIVATE_TERMS. One
-of someone else is not found.
+its shape. Names and addresses have none: the user's name and username are
+taken from the email's To header, and the user may list their address in
+PRIVATE_TERMS. One of someone else is not found.
 """
 
 import re
@@ -25,6 +25,8 @@ PHONE = "[phone]"
 
 # Unlisted numbers are read as Peruvian ones.
 PHONE_REGION = "PE"
+# How many first characters of the user's own username make a cut one theirs.
+USERNAME_PREFIX = 6
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # A DNI is 8 bare digits, like many order and operation numbers, so it is only
@@ -118,12 +120,52 @@ def _hide_phones(text: str) -> str:
     return text
 
 
-def redact(text: str, private_terms: Sequence[str] = ()) -> str:
-    """The text with the user's listed terms and any personal data hidden."""
+def _any_of(patterns: list[str]) -> re.Pattern[str] | None:
+    if not patterns:
+        return None
+    return re.compile(rf"(?<![\w.+-])(?:{'|'.join(patterns)})", re.IGNORECASE)
+
+
+@lru_cache
+def _usernames_regexes(
+    addresses: tuple[str, ...],
+) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    """The user part of the user's own addresses: long ones, and short ones.
+
+    Stores greet with it when they have no name ("Dear jane.doe.r..."). A long
+    one is hidden even cut short, when it starts with its first USERNAME_PREFIX
+    characters; a short one only whole, or it would hide other words.
+    """
+    long: list[str] = []
+    short: list[str] = []
+    for address in addresses:
+        username = address.split("@")[0]
+        if len(username) >= USERNAME_PREFIX:
+            long.append(re.escape(username[:USERNAME_PREFIX]) + r"[\w.+-]*")
+        elif len(username) >= 3:
+            short.append(re.escape(username) + r"(?![\w+-])")
+    return _any_of(long), _any_of(short)
+
+
+def redact(
+    text: str, private_terms: Sequence[str] = (), own_addresses: Sequence[str] = ()
+) -> str:
+    """The text with the user's listed terms and any personal data hidden.
+
+    own_addresses are the user's email addresses: their user part is hidden as
+    well, which stores may print on its own.
+    """
+    long_usernames, short_usernames = _usernames_regexes(tuple(own_addresses))
     text = unicodedata.normalize("NFC", text)
     text = _EMAIL.sub(EMAIL, text)
+    # Before the terms, or a listed "Jane" would leave "[private].doe.r..." behind.
+    if long_usernames:
+        text = long_usernames.sub(EMAIL, text)
     if terms := _terms_regex(tuple(private_terms)):
         text = terms.sub(PRIVATE, text)
+    # After them: a short username is often the user's name, better told as one.
+    if short_usernames:
+        text = short_usernames.sub(EMAIL, text)
     text = _DNI.sub(lambda match: match.group("label") + DOCUMENT, text)
     text = _PERSONAL_RUC.sub(DOCUMENT, text)
     text = _CARD.sub(_hide_card, text)

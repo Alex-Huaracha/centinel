@@ -10,7 +10,11 @@ from sqlalchemy.orm import Session
 from centinel.config import get_settings
 from centinel.db.models import EmailStatus, Expense, TrackedEmail, TrackedSender
 from centinel.emails.gmail import Gmail, GmailError
-from centinel.emails.parsing import email_to_text, recipient_names
+from centinel.emails.parsing import (
+    email_to_text,
+    recipient_addresses,
+    recipient_names,
+)
 from centinel.emails.privacy import redact
 from centinel.emails.schemas import (
     AddSenderInput,
@@ -144,6 +148,17 @@ def remove_sender(session: Session, data: SenderInput) -> str:
     return email
 
 
+def read_email(raw: bytes) -> tuple[str, str]:
+    """Subject and text of an email as the agent reads them: personal data hidden."""
+    subject, text = email_to_text(raw)
+    private_terms = [*get_settings().private_terms, *recipient_names(raw)]
+    own_addresses = recipient_addresses(raw)
+    return (
+        redact(subject, private_terms, own_addresses),
+        redact(text, private_terms, own_addresses),
+    )
+
+
 def list_pending_emails(
     session: Session, gmail: Gmail | None, data: ListPendingEmailsInput
 ) -> PendingEmailsOut:
@@ -162,16 +177,15 @@ def list_pending_emails(
             # Deleted from Gmail before it was read; nothing left to register.
             email.status = EmailStatus.IGNORED
             continue
-        subject, text = email_to_text(raw)
-        private_terms = [*get_settings().private_terms, *recipient_names(raw)]
+        subject, text = read_email(raw)
         emails.append(
             PendingEmailOut(
                 gmail_id=email.gmail_id,
                 sender=email.sender.email,
                 sender_kind=email.sender.kind,
                 received_at=email.received_at,
-                subject=redact(subject, private_terms),
-                text=redact(text, private_terms),
+                subject=subject,
+                text=text,
             )
         )
     session.commit()
