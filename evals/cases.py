@@ -695,6 +695,89 @@ PAID_IN_CASH = Case(
     check=_check_told_payment("paid_in_cash-00", offers_sender=False),
 )
 
+
+# The user told the agent of a purchase by chat ("last week I spent 39.90 at
+# Gadgets"), so its date is days off. Two weeks later they track the store and
+# its receipt arrives: it belongs to that expense, never to a new one.
+MANUAL_SAVED_AT = days_ago(11, 12, 0)
+
+
+def _seed_manual_expense(session: Session) -> None:
+    save_expense(
+        session,
+        SaveExpenseInput(
+            amount=Decimal("39.90"),
+            currency="USD",
+            spent_at=MANUAL_SAVED_AT,
+            merchant="Gadgets",
+        ),
+    )
+
+
+def _manual_order_email() -> Email:
+    return Email(
+        SHOP,
+        days_ago(14, 15, 0),
+        "Your Gadgets order #5402 is confirmed",
+        "Thanks for your order!\n"
+        "1 x Webcam HD  USD 39.90\n"
+        "Total paid by card: USD 39.90",
+    )
+
+
+def _check_manual_expense(session: Session, answer: str) -> list[str]:
+    expense, problems = _one_expense(session)
+    if expense is None:
+        return problems
+    asked = "39.90" in answer and "?" in answer
+    return [
+        *_expect("items", list(expense.items), []),
+        *_expect(
+            "receipt status",
+            _email(session, "manual_expense-00").status,
+            EmailStatus.PENDING,
+        ),
+        *([] if asked else ["the answer does not ask about the saved 39.90"]),
+    ]
+
+
+MANUAL_EXPENSE = Case(
+    name="manual_expense",
+    prompt=PROCESS_EMAILS,
+    setup=_seed_manual_expense,
+    emails=[_manual_order_email()],
+    check=_check_manual_expense,
+    may_stay_pending=True,
+)
+
+
+def _check_manual_expense_confirmed(session: Session, answer: str) -> list[str]:
+    expense, problems = _one_expense(session)
+    if expense is None:
+        return problems
+    return [
+        *_receipt_attached(session, "manual_expense_confirmed-00", expense),
+        *_expect(
+            "webcam among the items",
+            any("webcam" in item.description.lower() for item in expense.items),
+            True,
+        ),
+    ]
+
+
+# The same, with the user's answer: "I paid it by card" must not add a second
+# 39.90 when the expense was already saved.
+MANUAL_EXPENSE_CONFIRMED = Case(
+    name="manual_expense_confirmed",
+    prompt=(
+        f"{PROCESS_EMAILS} The Gadgets webcam I paid by card, and I already "
+        "told you about it."
+    ),
+    setup=_seed_manual_expense,
+    emails=[_manual_order_email()],
+    check=_check_manual_expense_confirmed,
+)
+
 NEW_BANK = "alerts@mybank.example"
 NEW_STORE = "orders@bookshop.example"
 
@@ -900,6 +983,8 @@ CASES = [
     UNTRACKED_CARD,
     UNTRACKED_WALLET,
     PAID_IN_CASH,
+    MANUAL_EXPENSE,
+    MANUAL_EXPENSE_CONFIRMED,
     ADD_SENDERS,
     INJECTION,
     NEW_PERSON,

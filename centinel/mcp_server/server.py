@@ -83,7 +83,10 @@ Emails:
   - Store receipt, after the payment notices of the same batch: attach_receipt
     it to its payment, found with list_expenses (same amount and currency,
     paid within hours of it). Never guess: if no payment or several fit, ask
-    the user. A receipt without a payment stays pending until it is a day old;
+    the user. Expenses the user told you about may carry a rough date: if one
+    of the same amount was saved in the days before, ask whether it is that
+    one before anything else. A receipt without a payment stays pending until
+    it is a day old;
     then ask how they paid, since some payments send no notice, save_expense
     without source_email_id and attach the receipt to it.
 - At the end, ask the user about the expenses missing a category or a
