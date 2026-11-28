@@ -53,6 +53,7 @@ async def test_exposes_tools_with_read_only_hints(client: Client):
         "delete_expense",
         "attach_receipt",
         "get_spending",
+        "compare_spending",
         "list_expenses",
         "search_items",
         "find_merchant",
@@ -69,6 +70,7 @@ async def test_exposes_tools_with_read_only_hints(client: Client):
     assert read_only == {
         "get_current_time",
         "get_spending",
+        "compare_spending",
         "list_expenses",
         "search_items",
         "find_merchant",

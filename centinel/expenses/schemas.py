@@ -177,6 +177,11 @@ class SpendingGroup(StrEnum):
     MONTH = "month"
 
 
+class ComparisonGroup(StrEnum):
+    CATEGORY = "category"
+    MERCHANT = "merchant"
+
+
 class ExpenseOrder(StrEnum):
     DATE = "date"
     AMOUNT = "amount"
@@ -204,6 +209,21 @@ class GetSpendingInput(ExpenseFilters):
             "Split the totals by category or merchant, largest first, or by day, "
             "week or month, in date order. Weeks start on Monday."
         ),
+    )
+
+
+class CompareSpendingInput(ExpenseFilters):
+    start_date: date = Field(description="First day of the period, inclusive.")
+    end_date: date = Field(description="Last day of the period, inclusive.")
+    previous_start_date: date = Field(
+        description="First day of the period to compare with, inclusive."
+    )
+    previous_end_date: date = Field(
+        description="Last day of the period to compare with, inclusive."
+    )
+    group_by: ComparisonGroup | None = Field(
+        default=None,
+        description="Also compare each category or merchant, largest change first.",
     )
 
 
@@ -317,6 +337,37 @@ class SpendingOut(BaseModel):
         description="Total of the whole period, one per currency."
     )
     groups: list[SpendingGroupTotal] = Field(
+        default=[], description="The breakdown asked with group_by."
+    )
+
+
+class SpendingChange(BaseModel):
+    currency: str
+    total: Decimal
+    count: int
+    previous_total: Decimal
+    previous_count: int
+    change: Decimal = Field(description="total minus previous_total.")
+    change_percent: Decimal | None = Field(
+        description="change as a percentage of previous_total. Null when nothing "
+        "was spent in the previous period."
+    )
+
+
+class SpendingGroupChange(SpendingChange):
+    group: str | None = Field(
+        description=(
+            "The category or the merchant (with its reference, if any). Null for "
+            "the expenses without a category or merchant."
+        ),
+    )
+
+
+class CompareSpendingOut(BaseModel):
+    totals: list[SpendingChange] = Field(
+        description="Both periods as a whole, one per currency."
+    )
+    groups: list[SpendingGroupChange] = Field(
         default=[], description="The breakdown asked with group_by."
     )
 

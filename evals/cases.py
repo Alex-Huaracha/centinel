@@ -967,6 +967,45 @@ MONTH_TOTAL = Case(
     ),
 )
 
+
+def _seed_two_months(session: Session) -> None:
+    month_start = datetime.now(UTC).replace(
+        day=1, hour=12, minute=0, second=0, microsecond=0
+    )
+    last_month = (month_start - timedelta(days=1)).replace(day=10)
+    for spent_at, amount, category in (
+        (last_month, "84.30", "food"),
+        (last_month, "40.00", "transport"),
+        (month_start, "61.15", "food"),
+        (month_start, "55.00", "transport"),
+    ):
+        save_expense(
+            session,
+            SaveExpenseInput(
+                amount=Decimal(amount),
+                currency="USD",
+                spent_at=spent_at,
+                category=category,
+            ),
+        )
+
+
+def _check_month_comparison(session: Session, answer: str) -> list[str]:
+    # Food went down 23.15 and transport up 15.00: 8.15 less in all.
+    return [
+        f"the answer does not say {amount}"
+        for amount in ("8.15", "23.15", "15")
+        if amount not in answer
+    ]
+
+
+MONTH_COMPARISON = Case(
+    name="month_comparison",
+    prompt="How does my spending this month compare with last month, by category?",
+    setup=_seed_two_months,
+    check=_check_month_comparison,
+)
+
 CASES = [
     CARD_NOTICE,
     DISCOUNT,
@@ -991,4 +1030,5 @@ CASES = [
     PAGINATION,
     CHAT_EXPENSE,
     MONTH_TOTAL,
+    MONTH_COMPARISON,
 ]

@@ -20,6 +20,8 @@ from centinel.db.models import (
 from centinel.errors import UserError
 from centinel.expenses.schemas import (
     AttachReceiptInput,
+    CompareSpendingInput,
+    ComparisonGroup,
     CreateCategoryInput,
     DeleteExpenseInput,
     ExpenseOrder,
@@ -36,6 +38,7 @@ from centinel.expenses.schemas import (
 )
 from centinel.expenses.service import (
     attach_receipt,
+    compare_spending,
     create_category,
     delete_expense,
     find_merchant,
@@ -375,6 +378,67 @@ def test_get_spending_by_week_starts_on_monday(session: Session):
     ).groups
 
     assert [t.group for t in totals] == ["2026-09-28", "2026-10-12"]
+
+
+# --- compare_spending ---
+
+OCTOBER_VS_SEPTEMBER = {
+    **OCTOBER,
+    "previous_start_date": date(2026, 9, 1),
+    "previous_end_date": date(2026, 9, 30),
+}
+SEP_10 = datetime(2026, 9, 10, tzinfo=TZ)
+
+
+def test_compare_spending_computes_the_change_per_currency(session: Session):
+    _save(session, amount=Decimal(80), spent_at=SEP_10)
+    _save(session, amount=Decimal(100), spent_at=OCT_1)
+    _save(session, amount=Decimal(20), currency="USD", spent_at=OCT_15)
+    _save(session, amount=Decimal(99), spent_at=NOV_1)  # in neither period
+
+    totals = compare_spending(
+        session, CompareSpendingInput(**OCTOBER_VS_SEPTEMBER)
+    ).totals
+
+    assert [
+        (t.currency, t.total, t.previous_total, t.change, t.change_percent)
+        for t in totals
+    ] == [
+        ("PEN", Decimal("100.00"), Decimal("80.00"), Decimal("20.00"), Decimal("25.0")),
+        # Nothing to compare with: no percentage.
+        ("USD", Decimal("20.00"), Decimal("0.00"), Decimal("20.00"), None),
+    ]
+
+
+def test_compare_spending_by_category_largest_change_first(session: Session):
+    _save(session, amount=Decimal(50), spent_at=SEP_10, category="food")
+    _save(session, amount=Decimal(60), spent_at=OCT_1, category="food")
+    _save(session, amount=Decimal(40), spent_at=SEP_10, category="transport")
+    _save(session, amount=Decimal(30), spent_at=OCT_1, category="shopping")
+
+    groups = compare_spending(
+        session,
+        CompareSpendingInput(**OCTOBER_VS_SEPTEMBER, group_by=ComparisonGroup.CATEGORY),
+    ).groups
+
+    assert [(g.group, g.change, g.change_percent) for g in groups] == [
+        # A category of only one period still shows up.
+        ("transport", Decimal("-40.00"), Decimal("-100.0")),
+        ("shopping", Decimal("30.00"), None),
+        ("food", Decimal("10.00"), Decimal("20.0")),
+    ]
+
+
+def test_compare_spending_rejects_previous_end_before_start(session: Session):
+    with pytest.raises(UserError, match="previous_end_date"):
+        compare_spending(
+            session,
+            CompareSpendingInput(
+                **OCTOBER,
+                previous_start_date=date(2026, 9, 30),
+                previous_end_date=date(2026, 9, 1),
+            ),
+        )
 
 
 # --- list_expenses ---

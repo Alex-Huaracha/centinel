@@ -6,6 +6,7 @@ are thin adapters over these functions.
 """
 
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
 from sqlalchemy import (
     ColumnElement,
@@ -33,6 +34,8 @@ from centinel.db.models import (
 from centinel.errors import UserError
 from centinel.expenses.schemas import (
     AttachReceiptInput,
+    CompareSpendingInput,
+    CompareSpendingOut,
     CreateCategoryInput,
     DeleteExpenseInput,
     ExpenseFilters,
@@ -49,7 +52,9 @@ from centinel.expenses.schemas import (
     SearchItemsOut,
     SetMerchantCategoryInput,
     SetMerchantCategoryOut,
+    SpendingChange,
     SpendingGroup,
+    SpendingGroupChange,
     SpendingGroupTotal,
     SpendingOut,
     SpendingTotal,
@@ -375,6 +380,96 @@ def get_spending(session: Session, data: GetSpendingInput) -> SpendingOut:
         )
     ]
     return SpendingOut(totals=totals, groups=groups)
+
+
+def _period_totals(
+    session: Session,
+    data: CompareSpendingInput,
+    start_date: date,
+    end_date: date,
+    group_by: SpendingGroup | None,
+) -> dict[tuple[str, str | None], tuple[Decimal, int]]:
+    """Total and count of one period, keyed by currency and group label."""
+    period = GetSpendingInput(
+        **data.model_dump(include=set(ExpenseFilters.model_fields)),
+        start_date=start_date,
+        end_date=end_date,
+    )
+    return {
+        (currency, _group_label(tuple(key)) if key else None): (total, count)
+        for currency, total, count, *key in session.execute(
+            _spending_query(session, period, group_by)
+        )
+    }
+
+
+def _changes(
+    current: dict[tuple[str, str | None], tuple[Decimal, int]],
+    previous: dict[tuple[str, str | None], tuple[Decimal, int]],
+) -> list[tuple[str | None, SpendingChange]]:
+    """Each currency and group of either period, largest change first."""
+    zero = (Decimal("0.00"), 0)
+    changes = []
+    for currency, group in current.keys() | previous.keys():
+        total, count = current.get((currency, group), zero)
+        previous_total, previous_count = previous.get((currency, group), zero)
+        change = total - previous_total
+        percent = (
+            (change * 100 / previous_total).quantize(Decimal("0.1"))
+            if previous_total
+            else None
+        )
+        changes.append(
+            (
+                group,
+                SpendingChange(
+                    currency=currency,
+                    total=total,
+                    count=count,
+                    previous_total=previous_total,
+                    previous_count=previous_count,
+                    change=change,
+                    change_percent=percent,
+                ),
+            )
+        )
+    changes.sort(key=lambda pair: (pair[1].currency, -abs(pair[1].change)))
+    return changes
+
+
+def compare_spending(
+    session: Session, data: CompareSpendingInput
+) -> CompareSpendingOut:
+    """What was spent in a period against another one, per currency, with the
+    change computed here so the agent never subtracts amounts itself."""
+    if data.previous_end_date < data.previous_start_date:
+        raise UserError(
+            f"previous_end_date {data.previous_end_date} is before "
+            f"previous_start_date {data.previous_start_date}."
+        )
+
+    def compare(
+        group_by: SpendingGroup | None,
+    ) -> list[tuple[str | None, SpendingChange]]:
+        return _changes(
+            _period_totals(session, data, data.start_date, data.end_date, group_by),
+            _period_totals(
+                session,
+                data,
+                data.previous_start_date,
+                data.previous_end_date,
+                group_by,
+            ),
+        )
+
+    totals = [change for _, change in compare(None)]
+    if data.group_by is None:
+        return CompareSpendingOut(totals=totals)
+    groups = [
+        SpendingGroupChange(group=group, **change.model_dump())
+        for group, change in compare(SpendingGroup(data.group_by.value))
+    ]
+    return CompareSpendingOut(totals=totals, groups=groups)
 
 
 def list_expenses(session: Session, data: ListExpensesInput) -> list[ExpenseOut]:
