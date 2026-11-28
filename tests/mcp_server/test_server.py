@@ -65,6 +65,7 @@ async def test_exposes_tools_with_read_only_hints(client: Client):
         "set_sender_kind",
         "remove_sender",
         "list_pending_emails",
+        "get_pending_summary",
         "ignore_email",
     }
     assert read_only == {

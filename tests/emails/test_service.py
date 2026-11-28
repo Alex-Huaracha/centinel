@@ -19,6 +19,7 @@ from centinel.emails.schemas import (
 )
 from centinel.emails.service import (
     add_sender,
+    get_pending_summary,
     ignore_email,
     list_pending_emails,
     list_senders,
@@ -355,3 +356,46 @@ def test_sender_added_again_keeps_registered_emails_processed(session: Session):
         ("g-1", YAPE, EmailStatus.PROCESSED),
         ("g-2", YAPE, EmailStatus.PENDING),
     ]
+
+
+# --- get_pending_summary ---
+
+
+def test_pending_summary_lists_pending_emails_without_reading_them(session: Session):
+    gmail = _pending_setup(session, 2)
+    gmail.raws = {}  # Reading any email would find it deleted.
+    ignore_email(session, IgnoreEmailInput(gmail_id="g-1"))
+
+    result = get_pending_summary(session, gmail)
+
+    assert [(e.gmail_id, e.sender_kind) for e in result.emails] == [
+        ("g-2", SenderKind.PAYMENT)
+    ]
+    assert result.remaining_emails == 0
+    assert ("g-2", YAPE, EmailStatus.PENDING) in _tracked(session)
+
+
+def test_pending_summary_finds_new_emails(session: Session):
+    gmail = _pending_setup(session, 1)
+    gmail.emails.append(_found("g-new"))
+
+    result = get_pending_summary(session, gmail)
+
+    assert {email.gmail_id for email in result.emails} == {"g-1", "g-new"}
+
+
+def test_pending_summary_counts_incomplete_expenses(session: Session):
+    for fields in (
+        {"category": "food", "description": "Lunch"},
+        {"category": "food"},
+        {"description": ""},
+    ):
+        save_expense(
+            session, SaveExpenseInput(currency="PEN", amount=Decimal(5), **fields)
+        )
+
+    result = get_pending_summary(session, None)
+
+    assert result.emails == []
+    assert result.expenses_without_category == 1
+    assert result.expenses_without_description == 2

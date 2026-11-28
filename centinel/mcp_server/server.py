@@ -24,6 +24,7 @@ from centinel.emails.schemas import (
     IgnoreEmailInput,
     ListPendingEmailsInput,
     PendingEmailsOut,
+    PendingSummaryOut,
     SenderInput,
     SenderOut,
     SetSenderKindInput,
@@ -233,6 +234,13 @@ def create_server(
         return call(
             lambda session, d: emails.list_pending_emails(session, gmail, d), data
         )
+
+    @server.tool()
+    def get_pending_summary() -> PendingSummaryOut:
+        """What is left for the user to complete: emails not handled yet and
+        how many expenses lack a category or a description. Use it when the
+        user asks what is pending. It does not read the emails' content."""
+        return call(lambda session, _: emails.get_pending_summary(session, gmail), None)
 
     @server.tool()
     def ignore_email(data: IgnoreEmailInput) -> str:

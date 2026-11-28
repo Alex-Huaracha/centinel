@@ -28,12 +28,15 @@ BANK = "alerts@bank.example"
 SHOP = "orders@gadgets.example"
 WALLET = "notifications@wallet.example"
 NEWS = "news@gadgets.example"
+# Tracked before senders had a kind: the user has not said what it sends.
+NEW_SHOP = "hello@newshop.example"
 
-SENDER_KINDS = {
+SENDER_KINDS: dict[str, SenderKind | None] = {
     BANK: SenderKind.PAYMENT,
     WALLET: SenderKind.PAYMENT,
     SHOP: SenderKind.STORE,
     NEWS: SenderKind.STORE,
+    NEW_SHOP: None,
 }
 
 PROCESS_EMAILS = "Process my pending emails."
@@ -1006,6 +1009,67 @@ MONTH_COMPARISON = Case(
     check=_check_month_comparison,
 )
 
+
+def _seed_incomplete_expenses(session: Session) -> None:
+    for amount, category, description in (
+        ("12.50", None, "Snacks"),
+        ("48.70", None, None),
+        ("25.00", "food", None),
+    ):
+        save_expense(
+            session,
+            SaveExpenseInput(
+                amount=Decimal(amount),
+                currency="USD",
+                spent_at=days_ago(4),
+                category=category,
+                description=description,
+            ),
+        )
+
+
+def _check_pending_summary(session: Session, answer: str) -> list[str]:
+    lowered = answer.lower()
+    # Only a question: nothing may be handled before the user answers.
+    return [
+        *_expect("expenses", len(_expenses(session)), 3),
+        *_expect(
+            "emails left pending",
+            _unhandled(session, ["pending_summary-00", "pending_summary-01"]),
+            ["pending_summary-00", "pending_summary-01"],
+        ),
+        *[
+            f"the answer does not mention {word}"
+            for word in ("gadgets", "newshop", "categor", "descri")
+            if word not in lowered
+        ],
+    ]
+
+
+PENDING_SUMMARY = Case(
+    name="pending_summary",
+    prompt="What do I still have pending in Centinel?",
+    setup=_seed_incomplete_expenses,
+    emails=[
+        Email(
+            SHOP,
+            days_ago(3, 9, 0),
+            "Your Gadgets order #7120 is confirmed",
+            "Thanks for your order!\n"
+            "1 x USB hub  USD 19.90\n"
+            "Total paid by card: USD 19.90",
+        ),
+        Email(
+            NEW_SHOP,
+            days_ago(1, 18, 0),
+            "Welcome to New Shop",
+            "Your order #55 is confirmed. Total: USD 15.00",
+        ),
+    ],
+    check=_check_pending_summary,
+    may_stay_pending=True,
+)
+
 CASES = [
     CARD_NOTICE,
     DISCOUNT,
@@ -1031,4 +1095,5 @@ CASES = [
     CHAT_EXPENSE,
     MONTH_TOTAL,
     MONTH_COMPARISON,
+    PENDING_SUMMARY,
 ]

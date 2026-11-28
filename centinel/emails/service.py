@@ -4,7 +4,7 @@ Same conventions as the expenses service: each function receives a session and
 a schema input, and commits its own changes.
 """
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from centinel.config import get_settings
@@ -23,6 +23,8 @@ from centinel.emails.schemas import (
     ListPendingEmailsInput,
     PendingEmailOut,
     PendingEmailsOut,
+    PendingEmailSummary,
+    PendingSummaryOut,
     SenderInput,
     SenderOut,
     SetSenderKindInput,
@@ -192,6 +194,41 @@ def list_pending_emails(
 
     total = session.scalar(select(func.count()).select_from(pending.subquery()))
     return PendingEmailsOut(emails=emails, remaining=(total or 0) - len(emails))
+
+
+PENDING_SUMMARY_LIMIT = 30
+
+
+def get_pending_summary(session: Session, gmail: Gmail | None) -> PendingSummaryOut:
+    """What is left to complete: the pending emails, found anew without reading
+    their content, and how many expenses lack a category or a description."""
+    if gmail is not None:
+        sync_emails(session, gmail)
+    pending = select(TrackedEmail).where(TrackedEmail.status == EmailStatus.PENDING)
+    emails = [
+        PendingEmailSummary(
+            gmail_id=email.gmail_id,
+            sender=email.sender.email,
+            sender_kind=email.sender.kind,
+            received_at=email.received_at,
+        )
+        for email in session.scalars(
+            pending.order_by(TrackedEmail.received_at).limit(PENDING_SUMMARY_LIMIT)
+        )
+    ]
+    total = session.scalar(select(func.count()).select_from(pending.subquery()))
+
+    def count_expenses(*conditions) -> int:
+        return session.scalar(select(func.count(Expense.id)).where(*conditions)) or 0
+
+    return PendingSummaryOut(
+        emails=emails,
+        remaining_emails=(total or 0) - len(emails),
+        expenses_without_category=count_expenses(Expense.category_id.is_(None)),
+        expenses_without_description=count_expenses(
+            or_(Expense.description.is_(None), Expense.description == "")
+        ),
+    )
 
 
 def ignore_email(session: Session, data: IgnoreEmailInput) -> str:

@@ -79,3 +79,24 @@ class PendingEmailOut(BaseModel):
 class PendingEmailsOut(BaseModel):
     emails: list[PendingEmailOut]
     remaining: int = Field(description="Pending emails not included in this answer.")
+
+
+class PendingEmailSummary(BaseModel):
+    gmail_id: str
+    sender: str
+    sender_kind: SenderKind | None = Field(
+        description="payment: a payment notice not saved yet. store: a store "
+        "receipt not attached to its payment yet. null: the user has not said "
+        "what the sender sends."
+    )
+    received_at: datetime
+
+
+class PendingSummaryOut(BaseModel):
+    emails: list[PendingEmailSummary] = Field(
+        description="Pending emails, oldest first, without their content: read "
+        "them with list_pending_emails to handle them."
+    )
+    remaining_emails: int = Field(description="Pending emails not included here.")
+    expenses_without_category: int
+    expenses_without_description: int
