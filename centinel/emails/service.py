@@ -29,6 +29,7 @@ from centinel.emails.schemas import (
     SenderOut,
     SetSenderKindInput,
 )
+from centinel.emails.templates import drop_template, learn_template
 from centinel.errors import UserError
 
 
@@ -150,15 +151,32 @@ def remove_sender(session: Session, data: SenderInput) -> str:
     return email
 
 
-def read_email(raw: bytes) -> tuple[str, str]:
-    """Subject and text of an email as the agent reads them: personal data hidden."""
+# Enough for a receipt; long newsletters are cut so they don't flood the model.
+MAX_TEXT_LENGTH = 5000
+
+
+def read_email(
+    session: Session,
+    raw: bytes,
+    sender: TrackedSender | None,
+    email: TrackedEmail | None = None,
+    learn: bool = False,
+) -> tuple[str, str]:
+    """Subject and text of an email as the agent reads them: personal data
+    hidden and the sender's template left out.
+
+    With learn, the email's lines are counted in its sender's template; only
+    the agent's own reading does it, not a preview.
+    """
     subject, text = email_to_text(raw)
     private_terms = [*get_settings().private_terms, *recipient_names(raw)]
     own_addresses = recipient_addresses(raw)
-    return (
-        redact(subject, private_terms, own_addresses),
-        redact(text, private_terms, own_addresses),
-    )
+    # Hidden first, so not even the hash of personal data is kept.
+    text = redact(text, private_terms, own_addresses)
+    shown = drop_template(session, sender, text, email)
+    if learn and email is not None:
+        learn_template(session, email, text)
+    return redact(subject, private_terms, own_addresses), shown[:MAX_TEXT_LENGTH]
 
 
 def list_pending_emails(
@@ -179,7 +197,7 @@ def list_pending_emails(
             # Deleted from Gmail before it was read; nothing left to register.
             email.status = EmailStatus.IGNORED
             continue
-        subject, text = read_email(raw)
+        subject, text = read_email(session, raw, email.sender, email, learn=True)
         emails.append(
             PendingEmailOut(
                 gmail_id=email.gmail_id,

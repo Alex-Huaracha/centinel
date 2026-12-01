@@ -11,6 +11,7 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -179,5 +180,30 @@ class TrackedEmail(Base):
     expense_id: Mapped[int | None] = mapped_column(
         ForeignKey("expenses.id", ondelete="SET NULL")
     )
+    # Whether its long lines were counted in its sender's template, so an
+    # email read again is not counted twice.
+    template_counted: Mapped[bool] = mapped_column(
+        default=False, server_default=false()
+    )
 
     sender: Mapped[TrackedSender] = relationship()
+
+
+class TemplateLine(Base):
+    """A long line of a sender's emails, kept only as its hash.
+
+    Lines that come again in every email of a sender, like legal notices, are
+    left out of what the agent reads. See centinel/emails/templates.py.
+    """
+
+    __tablename__ = "template_lines"
+    __table_args__ = (UniqueConstraint("sender_id", "line_hash"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Removing a sender forgets its template.
+    sender_id: Mapped[int] = mapped_column(
+        ForeignKey("tracked_senders.id", ondelete="CASCADE")
+    )
+    # SHA-256 in hex of the line, taken after personal data was hidden.
+    line_hash: Mapped[str] = mapped_column(String(64))
+    emails_seen: Mapped[int] = mapped_column(default=1)

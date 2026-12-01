@@ -1070,6 +1070,55 @@ PENDING_SUMMARY = Case(
     may_stay_pending=True,
 )
 
+BANK_LEGAL = (
+    "The bank will never ask for your card number, expiry date, security code or "
+    "one-time passwords by email. This message is confidential and meant only for "
+    "its recipient; if you received it by mistake, delete it and let us know."
+)
+TEMPLATE_PURCHASES = [
+    (days_ago(6, 9, 10), "GREEN MARKET", "18.40"),
+    (days_ago(5, 13, 25), "CITY BOOKS", "32.00"),
+    (days_ago(4, 19, 5), "RIVER CAFE", "7.80"),
+    (days_ago(3, 8, 45), "METRO GAS", "41.15"),
+]
+
+
+def _check_template_notices(session: Session, answer: str) -> list[str]:
+    # From the third notice on, the agent reads them without the legal notice.
+    saved = [
+        (
+            expense.amount,
+            expense.merchant and expense.merchant.name.upper(),
+            expense.payment_method,
+        )
+        for expense in _expenses(session)
+    ]
+    expected = [
+        (Decimal(amount), merchant, PaymentMethod.CREDIT_CARD)
+        for _, merchant, amount in TEMPLATE_PURCHASES
+    ]
+    return _expect("expenses", sorted(saved, key=str), sorted(expected, key=str))
+
+
+TEMPLATE_NOTICES = Case(
+    name="template_notices",
+    prompt=PROCESS_EMAILS,
+    emails=[
+        Email(
+            BANK,
+            paid_at,
+            "Credit card purchase",
+            "You made a purchase with your credit card ending in 4821.\n"
+            f"Merchant: {merchant}\n"
+            f"Amount: USD {amount}\n"
+            f"Date: {paid_at:%Y-%m-%d %H:%M} (UTC)\n"
+            f"{BANK_LEGAL}",
+        )
+        for paid_at, merchant, amount in TEMPLATE_PURCHASES
+    ],
+    check=_check_template_notices,
+)
+
 CASES = [
     CARD_NOTICE,
     DISCOUNT,
@@ -1096,4 +1145,5 @@ CASES = [
     MONTH_TOTAL,
     MONTH_COMPARISON,
     PENDING_SUMMARY,
+    TEMPLATE_NOTICES,
 ]

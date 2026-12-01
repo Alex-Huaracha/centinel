@@ -1,7 +1,6 @@
 from pathlib import Path
 
 from centinel.emails.parsing import (
-    MAX_TEXT_LENGTH,
     email_to_text,
     recipient_addresses,
     recipient_names,
@@ -43,10 +42,26 @@ def test_plain_text_is_preferred_and_tidied():
     assert text == "Total: S/ 10.00\nGracias"
 
 
-def test_long_text_is_cut():
-    _, text = email_to_text(_email("text/plain", "x" * (MAX_TEXT_LENGTH + 100)))
+def test_invisible_characters_are_removed():
+    # Zero-width joiners pad the preview line; zero-width spaces break links.
+    padding = "\u200c " * 40
+    _, text = email_to_text(
+        _email("text/plain", f"{padding}\r\nVisita www\u200b.bank\u200b.example")
+    )
 
-    assert len(text) == MAX_TEXT_LENGTH
+    assert text == "Visita www.bank.example"
+
+
+def test_links_are_removed():
+    _, text = email_to_text(
+        _email(
+            "text/plain",
+            "Ver pedido <https://shop.example/track?id=1&utm_source=mail>\r\n"
+            "Ayuda: https://shop.example/help",
+        )
+    )
+
+    assert text == "Ver pedido\nAyuda:"
 
 
 def test_email_without_text_body_is_empty():

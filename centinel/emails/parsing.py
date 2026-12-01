@@ -6,8 +6,12 @@ from email.message import EmailMessage
 from email.utils import getaddresses
 from html.parser import HTMLParser
 
-# Enough for a receipt; long newsletters are cut so they don't flood the model.
-MAX_TEXT_LENGTH = 5000
+# Characters that show nothing: zero-width spaces and joiners pad the preview
+# line of HTML emails, and some banks put them inside links so they are not
+# clickable.
+_INVISIBLE = re.compile("[\u00ad\u034f\u180e\u200b-\u200f\u2060-\u2064\ufeff]")
+# The agent never follows a link, and tracking links are long.
+_URL = re.compile(r"<?https?://\S+>?")
 
 # Words of a name too common to hide on their own: "María de la Cruz" hides
 # "María" and "Cruz", not every "de" of the email.
@@ -48,6 +52,7 @@ def _html_to_text(html: str) -> str:
 
 
 def _tidy(text: str) -> str:
+    text = _URL.sub("", _INVISIBLE.sub("", text))
     lines = (" ".join(line.split()) for line in text.splitlines())
     return re.sub(r"\n{2,}", "\n", "\n".join(line for line in lines if line)).strip()
 
@@ -89,9 +94,9 @@ def recipient_names(raw: bytes) -> list[str]:
 
 
 def email_to_text(raw: bytes) -> tuple[str, str]:
-    """Subject and body of an email, as plain text."""
+    """Subject and body of an email, as plain text without links."""
     message = _parse(raw)
-    subject = str(message.get("Subject", ""))
+    subject = _tidy(str(message.get("Subject", "")))
 
     body = message.get_body(preferencelist=("plain", "html"))
     if body is None:
@@ -99,4 +104,4 @@ def email_to_text(raw: bytes) -> tuple[str, str]:
     content = body.get_content()
     if body.get_content_subtype() == "html":
         content = _html_to_text(content)
-    return subject, _tidy(content)[:MAX_TEXT_LENGTH]
+    return subject, _tidy(content)

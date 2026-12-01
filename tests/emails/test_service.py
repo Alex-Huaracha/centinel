@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from centinel.config import get_settings
-from centinel.db.models import EmailStatus, SenderKind, TrackedEmail
+from centinel.db.models import EmailStatus, SenderKind, TemplateLine, TrackedEmail
 from centinel.emails.gmail import FoundEmail, GmailError
 from centinel.emails.schemas import (
     AddSenderInput,
@@ -18,6 +18,7 @@ from centinel.emails.schemas import (
     SetSenderKindInput,
 )
 from centinel.emails.service import (
+    MAX_TEXT_LENGTH,
     add_sender,
     get_pending_summary,
     ignore_email,
@@ -27,6 +28,7 @@ from centinel.emails.service import (
     set_sender_kind,
     sync_emails,
 )
+from centinel.emails.templates import OMITTED
 from centinel.errors import UserError
 from centinel.expenses.schemas import SaveExpenseInput
 from centinel.expenses.service import save_expense
@@ -399,3 +401,99 @@ def test_pending_summary_counts_incomplete_expenses(session: Session):
     assert result.emails == []
     assert result.expenses_without_category == 1
     assert result.expenses_without_description == 2
+
+
+# --- template ---
+
+LEGAL = (
+    "Este correo es generado automaticamente. La tienda nunca te pedira tu clave "
+    "por correo ni por telefono, y no se responsabiliza por enlaces de terceros."
+)
+
+
+def _with_legal(count: int, *extra: str) -> FakeGmail:
+    """A store's emails, a day apart, all ending in the same legal line."""
+    gmail = FakeGmail(
+        [
+            FoundEmail(
+                gmail_id=f"t-{day}",
+                sender=SHOP,
+                received_at=datetime(2026, 10, day, tzinfo=UTC),
+            )
+            for day in range(1, count + 1)
+        ]
+    )
+    gmail.raws = {
+        email.gmail_id: (
+            f"Subject: Pedido\r\n\r\nTotal: S/ {day}0.00\r\n"
+            + "".join(f"{line}\r\n" for line in extra)
+            + LEGAL
+        ).encode()
+        for day, email in enumerate(gmail.emails, start=1)
+    }
+    return gmail
+
+
+def _read_one_by_one(session: Session, gmail: FakeGmail) -> list[str]:
+    """The text of each email as the agent reads it, closing it after."""
+    texts = []
+    for _ in gmail.emails:
+        email = _list(session, gmail, limit=1).emails[0]
+        texts.append(email.text)
+        ignore_email(session, IgnoreEmailInput(gmail_id=email.gmail_id))
+    return texts
+
+
+def test_line_repeated_in_two_earlier_emails_is_left_out(session: Session):
+    gmail = _with_legal(4)
+    _add(session, SHOP, gmail)
+
+    texts = _read_one_by_one(session, gmail)
+
+    assert [LEGAL in text for text in texts] == [True, True, False, False]
+    assert texts[2] == f"Total: S/ 30.00\n{OMITTED}"
+
+
+def test_email_read_again_is_counted_once(session: Session):
+    gmail = _with_legal(3)
+    _add(session, SHOP, gmail)
+
+    for _ in range(3):
+        first = _list(session, gmail, limit=1).emails[0]
+
+    # Only t-1 was counted, however many times it was read.
+    assert first.gmail_id == "t-1"
+    assert LEGAL in first.text
+    assert session.scalars(select(TemplateLine.emails_seen)).all() == [1]
+
+
+def test_lines_with_an_amount_or_short_are_never_left_out(session: Session):
+    card = "Medio de pago: Tarjeta de debito"
+    long_amount = "Total pagado con tu tarjeta de credito terminada en [card]: " + (
+        "S/ 99.00, incluye el impuesto general a las ventas y el costo de envio."
+    )
+    gmail = _with_legal(3, card, long_amount)
+    _add(session, SHOP, gmail)
+
+    last = _read_one_by_one(session, gmail)[-1]
+
+    assert card in last
+    assert long_amount in last
+    assert LEGAL not in last
+
+
+def test_removing_a_sender_forgets_its_template(session: Session):
+    gmail = _with_legal(1)
+    _add(session, SHOP, gmail)
+    _list(session, gmail)
+
+    remove_sender(session, SenderInput(email=SHOP))
+
+    assert session.scalars(select(TemplateLine)).all() == []
+
+
+def test_long_text_is_cut(session: Session):
+    gmail = _pending_setup(session, 1)
+    gmail.raws["g-1"] = b"Subject: Yapeo\r\n\r\n" + b"x" * (MAX_TEXT_LENGTH + 100)
+
+    assert len(_list(session, gmail).emails[0].text) == MAX_TEXT_LENGTH
