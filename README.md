@@ -16,6 +16,19 @@ a person was for.
 
 https://github.com/user-attachments/assets/6dd0a700-ced5-4e68-86b1-bafadda15f42
 
+## Highlights
+
+- **The model never does the math:** every total, comparison and percentage is
+  computed in SQL; the agent only reports it.
+- **Your personal data never reaches the model:** names, addresses, phones, card
+  and document numbers are replaced before the agent reads an email.
+- **Half the tokens per email:** links and the legal notices each sender
+  repeats are left out. On a month of real emails, the agent read 51% less text
+  with every amount, merchant and payment method intact.
+- **Tested on the model, not only on the code:** 154 tests, plus 26 eval
+  scenarios run as real conversations with the model, 3 times each: 78 of 78
+  pass.
+
 ## How it works
 
 Centinel is an [MCP](https://modelcontextprotocol.io) server. An MCP client such
@@ -38,9 +51,9 @@ An email becomes an expense like this:
    or a **store** sender (order receipts: what you bought).
 2. When you ask it to check your emails, Centinel searches the last 30 days of
    those senders through a read-only Google Apps Script and records the new ones
-   as pending. Only the Gmail id and a status are stored, never the content.
-3. `list_pending_emails` fetches each pending email and turns it into plain text
-   for the agent.
+   as pending.
+3. `list_pending_emails` fetches each pending email and gives the agent its
+   text, cleaned and with your personal data hidden.
 4. A payment notice becomes an expense (`save_expense`). A store receipt never
    does: the agent attaches it to the expense of its payment (`attach_receipt`),
    adding what was bought, item by item. Anything else, such as ads or "ready
@@ -51,35 +64,41 @@ An email becomes an expense like this:
 ## Features
 
 - **Two inputs:** payment emails and plain chat ("I paid 25 for lunch at Bembos").
-- **Categories that are learned:** a merchant learns the category of its first
-  categorized expense, and its later expenses get it automatically.
-- **People told apart:** when a notice names the payee only partly ("John Sm\*"
-  and a masked number), the visible digits are stored as a merchant reference.
-- **One expense per payment:** only payment notices create expenses, so the
-  store's confirmation, its "ready for pickup" notice and the bank's card notice
-  of one purchase can never count it twice. The server enforces it: saving a
-  store receipt as an expense is refused.
-- **What you bought:** receipts add their items to the expense, and
-  `search_items` answers questions like "how much did I spend on coffee beans
-  this year?".
-- **Noise ignored:** ads, order status updates, money received and transfers
-  between your own accounts are not counted as expenses.
-- **Questions over guesses:** when the payee, amount or purpose is unclear, the
-  agent asks you.
-- **Corrections:** any expense can be edited or deleted later by asking the agent.
-- **Spending queries:** totals computed in SQL, one per currency, filtered by
-  period, category, merchant or payment method, and split by category, merchant,
-  day, week or month in the user's timezone. The agent never adds up amounts.
+- **Learned categories:** a merchant's first categorized expense sets the
+  category of its later ones.
+- **One expense per purchase:** an order, its card charge, its approval and its
+  shipping notice count once.
+- **What you bought:** receipts add their items, so "how much did I spend on
+  coffee beans this year?" has an answer.
+- **Noise ignored:** ads, shipping updates, money received and transfers
+  between your own accounts.
+- **Reports:** totals per currency by category, merchant, day, week or month,
+  and one period against another, such as this month against the last.
+- **What is pending:** the emails not handled yet and the expenses missing a
+  category or a description.
+- **Asks instead of guessing:** an unclear payee, a receipt with no payment
+  notice, a purchase that may already be saved.
+- **Corrections:** any expense can be edited or deleted by asking the agent.
 
 ## Design decisions
 
 - **MCP instead of calling an LLM API.** The model comes with the client you
   already use, and the same server works with any MCP client that runs local
-  servers. Centinel stays a
-  plain, testable Python service that never parses natural language itself.
+  servers. Centinel stays a plain, testable Python service that never parses
+  natural language itself.
+- **Rules that matter live in code, not only in the prompt.** Only payment
+  notices create expenses: the server refuses to save a store receipt as one,
+  whatever the model decides. Totals come from SQL for the same reason.
 - **No per-store templates.** Instead of a parser per email format, the agent
   reads each email as text. A new store only needs `add_sender`, and a format
   change breaks nothing.
+- **Repeated text is dropped, data is never picked.** To leave legal notices
+  out, Centinel only decides what to drop: long lines a sender already sent in
+  earlier emails, never one with an amount. A format change may cost some
+  tokens until the new text is learned, but never a data line.
+- **Payees told apart by their visible digits.** Notices often name a person
+  only partly ("John Sm\*") next to a masked number; its visible digits are
+  kept as a merchant reference, so two people with the same name stay apart.
 - **Tool inputs written for the model.** Pydantic schemas double as the JSON
   schema the model sees, with descriptions aimed at it. Service errors are
   worded so the agent can correct its next call ("Unknown category 'pets'.
@@ -101,15 +120,14 @@ An email becomes an expense like this:
 - **Secret handling:** the Apps Script is protected by a shared secret that
   lives only in `.env`. HTTP request logging is silenced and error messages are
   scrubbed so the secret never reaches logs, with a test that guards it.
-- **Personal data hidden from the model:** receipts carry the buyer's name,
-  address and phone, which the agent never needs. Before it reads an email,
-  Centinel replaces phones, emails, card and document numbers with placeholders,
-  as well as your name and username when the email's `To` header carries them,
-  and the words of your name and parts of your address you list in
-  `PRIVATE_TERMS`, so they never reach the model provider. The agent is also
-  told not to record personal data, and an eval checks that a receipt full of
-  it leaves none in the database.
-- **Minimal data:** email contents are never stored; only their ids and status.
+- **Personal data hidden from the model:** before the agent reads an email,
+  Centinel replaces phones, emails, card and document numbers with
+  placeholders, as well as your name and username from the email's `To` header
+  and the terms you list in `PRIVATE_TERMS`, such as your address. An eval
+  checks that a receipt full of personal data leaves none in the database.
+- **Minimal data:** email contents are never stored, only their ids, their
+  status and hashes of the lines each sender repeats, taken after personal data
+  is hidden.
 
 ## Tech stack
 
@@ -145,10 +163,10 @@ that runs local (stdio) servers. Tested with
 
 4. Optional, for email intake: deploy the Apps Script by following
    [`apps_script/README.md`](apps_script/README.md) and fill in
-   `GMAIL_SCRIPT_URL` and `GMAIL_SCRIPT_SECRET`. Then preview what the agent
-   will read: this prints the recent emails of a sender with your personal data
-   hidden, without sending them to the model or saving anything. If some of it
-   still shows, such as your address, add it to `PRIVATE_TERMS`.
+   `GMAIL_SCRIPT_URL` and `GMAIL_SCRIPT_SECRET`. Then preview a sender's recent
+   emails exactly as the agent will read them, without sending them to the
+   model or saving anything. If some of your data still shows, such as your
+   address, add it to `PRIVATE_TERMS`.
 
    ```sh
    uv run python -m centinel.emails.preview orders@shop.example
@@ -204,4 +222,6 @@ uv run python -m evals duplicate --runs 1
 
 They need the `db-test` service, where they use their own `centinel_eval`
 database, and a logged-in [Claude Code](https://claude.com/claude-code). Each
-run is a real conversation, so it counts against your plan's usage limits.
+run is a real conversation that counts against your plan's usage limits, about
+US$0.05 at API prices: run the cases of what you change, and the whole suite
+before committing.
